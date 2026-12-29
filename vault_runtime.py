@@ -766,6 +766,33 @@ def adapter_class(vault):
     return VaultAdapter
 
 
+def patch_typing_indicator_recovery(typing_module):
+    """Clear a stale prewarm ticket_failed error once a subsequent ticket_ok succeeds.
+
+    Upstream TypingIndicator._observe only clears last_error on start_ok, which
+    never runs while the bridge is idle. A single transient prewarm failure
+    therefore keeps reporting last_error='ticket_failed' even after later
+    prewarm refreshes succeed. Keep start_failed/stop_failed intact until
+    start_ok succeeds.
+    """
+    cls = typing_module.TypingIndicator
+    if getattr(cls, "_wgb_ticket_recovery_patched", False):
+        return cls
+
+    def _observe(self, outcome):
+        with self.lock:
+            self.outcomes[outcome] = self.outcomes.get(outcome, 0) + 1
+            self.last_attempt_at = self.store.clock()
+            if outcome.endswith("_failed"):
+                self.last_error = outcome
+            elif outcome == "start_ok" or (outcome == "ticket_ok" and self.last_error == "ticket_failed"):
+                self.last_error = None
+
+    cls._observe = _observe
+    cls._wgb_ticket_recovery_patched = True
+    return cls
+
+
 def main(argv=None):
     from prepare_runtime import UPSTREAM, REVISION, git_output
     parser = argparse.ArgumentParser(description=__doc__)
@@ -781,7 +808,7 @@ def main(argv=None):
             or git_output(source, "status", "--porcelain", "--untracked-files=all")):
         parser.error("requires a clean, pinned upstream checkout")
     sys.path.insert(0, str(source))
-    from wechat_dot_bridge import sdk_adapter, cli
+    from wechat_dot_bridge import sdk_adapter, cli, typing as bridge_typing
     # Set only within this opt-in process; do not modify upstream source or the live service.
     config = json.loads(args.config.read_text())
     state = Path(config["state_dir"]).expanduser().absolute()
@@ -790,6 +817,7 @@ def main(argv=None):
     for protected in (state, project, source, args.config.absolute().parent):
         if root == protected or root in protected.parents or protected in root.parents:
             parser.error("vault must be separate from bridge state, configuration and source code")
+    patch_typing_indicator_recovery(bridge_typing)
     sdk_adapter.SDKAdapter = adapter_class(Vault(root))
     return cli.main(["--config", str(args.config), "serve"])
 

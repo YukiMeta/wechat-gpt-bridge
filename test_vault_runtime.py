@@ -8,7 +8,9 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from vault_runtime import Vault, adapter_class
+from unittest.mock import Mock
+
+from vault_runtime import Vault, adapter_class, patch_typing_indicator_recovery
 
 try:
     from wechat_dot_bridge.store import Store
@@ -708,5 +710,49 @@ class VaultTests(unittest.TestCase):
         self.vault.quota = 1
         mid, aid = self.inbound("2")
         self.assertTrue(self.call("vault_save", message_id=mid, attachment_id=aid)["isError"])
+
+    def test_typing_prewarm_recovery_clears_stale_ticket_error_only(self):
+        from wechat_dot_bridge import typing as bridge_typing
+
+        patch_typing_indicator_recovery(bridge_typing)
+        now = 0.0
+        client = Mock()
+        client.typing_ticket.side_effect = [RuntimeError("transient"), "fixture-ticket"]
+        self.inbound("typing-1", "hello", media=False)
+        indicator = bridge_typing.TypingIndicator(self.store, client, clock=lambda: now)
+        try:
+            indicator.prewarm()
+            self.assertEqual(indicator.status()["last_error"], "ticket_failed")
+            now = 5.0
+            indicator.prewarm()
+            self.assertIsNone(indicator.status()["last_error"])
+            self.assertEqual(indicator.status()["outcomes"], {"ticket_failed": 1, "ticket_ok": 1})
+        finally:
+            indicator.close()
+
+    def test_typing_ticket_ok_preserves_send_typing_error_until_start_ok(self):
+        from wechat_dot_bridge import typing as bridge_typing
+
+        patch_typing_indicator_recovery(bridge_typing)
+        now = 0.0
+        client = Mock()
+        client.typing_ticket.return_value = "fixture-ticket"
+        client.send_typing.side_effect = RuntimeError("send failed")
+        mid = self.inbound("typing-2", "hello", media=False)
+        indicator = bridge_typing.TypingIndicator(self.store, client, clock=lambda: now)
+        try:
+            indicator.begin(mid)
+            indicator.tick()
+            self.assertEqual(indicator.status()["last_error"], "stop_failed")
+            indicator.progress(mid, False)
+            now = 601.0
+            indicator.prewarm()
+            self.assertEqual(indicator.status()["last_error"], "stop_failed")
+            client.send_typing.side_effect = None
+            indicator.begin(mid)
+            indicator.tick()
+            self.assertIsNone(indicator.status()["last_error"])
+        finally:
+            indicator.close()
 
 if __name__ == "__main__": unittest.main()

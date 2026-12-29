@@ -35,6 +35,12 @@ python3 install_macos.py \
 
 可选 `--run-at-login`，仅在自己选择时使 LaunchAgent 设置 RunAtLoad；安装器仍不会启动服务。可选 `--proxy`、`--callback-proxy` 仅接受本机 127.0.0.1 的 HTTP 代理；`--callback-dns` 仅允许 system 或已审阅的 google。不得默认放开网络限制或关闭 TLS/SSRF 防护。
 
+### 系统代理环境排查要点（macOS）
+
+1. **Webhook 回调偶发 `callback_tls_failed`**：当本机仅启用系统代理（未开 TUN）且系统 DNS 对回调域名返回被污染的 AAAA/A 记录时，固定 IP 校验会直接触发不可重试的 `callback_tls_failed`。若使用了 `--callback-proxy`，应显式同时启用 `--callback-dns google`（经本机回环代理走 Google DoH 解析）。
+2. **ChatGPT / Codex 桌面端远程控制 WebSocket 超时**：若代理仅开系统代理、未开 TUN，`codex app-server` 的远程控制 WebSocket 可能直连超时。请在终端执行 `codex features enable respect_system_proxy`（或在代理客户端开启 TUN）后重启 `ChatGPT.app`。
+3. **本机通知接口返回 `rate_limited`**：超过 24 小时无新入站消息时，微信上游可能拒绝主动推送；按上游说明在绑定私聊中单独发送英文句点 `.` 即可静默刷新发送上下文，无需重新扫码。
+
 本安装器拒绝覆盖任何旧 wrapper、配置、LaunchAgent，且校验固定上游辅助脚本。已有安装需单独审计、备份和迁移，不强行覆盖。如果需要非默认目录，请显式设置服务脚本的 BRIDGE_SOURCE_DIR、BRIDGE_CONFIG_DIR、BRIDGE_STATE_DIR、BRIDGE_KEY_FILE、BRIDGE_WRAPPER、BRIDGE_PLIST 对应环境变量。
 
 ## 3. 绑定、私人插件与端到端
