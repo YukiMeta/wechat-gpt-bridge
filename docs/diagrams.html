@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WeChat GPT Bridge · 产品与架构示意图（v03）</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: "Avenir Next", -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
+    background: #f5f5f7;
+    color: #1d1d1f;
+    padding: 24px;
+  }
+  .toolbar {
+    max-width: 1200px;
+    margin: 0 auto 18px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .toolbar h1 { font-size: 20px; font-weight: 700; }
+  .tabs { display: flex; gap: 8px; flex-wrap: wrap; }
+  .tab {
+    border: 1px solid #d2d2d7;
+    background: #ffffff;
+    color: #1d1d1f;
+    padding: 8px 16px;
+    border-radius: 999px;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }
+  .tab.active {
+    background: #1d1d1f;
+    color: #ffffff;
+    border-color: #1d1d1f;
+  }
+  .stage {
+    max-width: 1200px;
+    margin: 0 auto;
+    background: #ffffff;
+    border: 1px solid #e5e5ea;
+    border-radius: 18px;
+    padding: 16px;
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.06);
+  }
+  .frame { display: none; }
+  .frame.active { display: block; }
+  .frame img { width: 100%; height: auto; display: block; border-radius: 10px; }
+  .caption {
+    margin-top: 12px;
+    font-size: 13px;
+    color: #6e6e73;
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .caption a { color: #0a84ff; text-decoration: none; font-weight: 600; }
+  .caption a:hover { text-decoration: underline; }
+</style>
+</head>
+<body>
+  <div class="toolbar">
+    <h1>WeChat GPT Bridge · 示意图（v03）</h1>
+    <div class="tabs">
+      <button class="tab active" data-target="product">01 产品价值（三合一 + 四步复利）</button>
+      <button class="tab" data-target="arch">02 技术架构（单一 MCP + 安全边界）</button>
+    </div>
+  </div>
+  <div class="stage">
+    <div class="frame active" id="product">
+      <img src="./v03_product_value.png" alt="WeChat GPT Bridge 产品价值示意图 v03">
+      <div class="caption">
+        <span>产品价值：收件箱 + 私人资料库 + OpenAI Dot 三合一</span>
+        <span><a href="./v03_product_value.html">查看 HTML 源码</a> · <a href="./v03_product_value.png">打开高清 PNG</a></span>
+      </div>
+    </div>
+    <div class="frame" id="arch">
+      <img src="./v03_architecture.png" alt="WeChat GPT Bridge 技术架构示意图 v03">
+      <div class="caption">
+        <span>技术架构：单一 Tunnel · 26 MCP 工具 · 24h 窗口保险丝</span>
+        <span><a href="./v03_architecture.html">查看 HTML 源码</a> · <a href="./v03_architecture.png">打开高清 PNG</a></span>
+      </div>
+    </div>
+  </div>
+  <script>
+    document.querySelectorAll(".tab").forEach(btn => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".tab").forEach(b => b.classList.remove("active"));
+        document.querySelectorAll(".frame").forEach(f => f.classList.remove("active"));
+        btn.classList.add("active");
+        document.getElementById(btn.dataset.target).classList.add("active");
+      });
+    });
+  </script>
+</body>
+</html>
