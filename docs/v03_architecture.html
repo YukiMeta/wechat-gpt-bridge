@@ -1,0 +1,411 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>WeChat GPT Bridge 架构：单一 MCP 与本地优先安全边界</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    width: 1600px;
+    background: #ffffff;
+    color: #1d1d1f;
+    font-family: "Avenir Next", Avenir, "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", sans-serif;
+    padding: 56px 72px 48px;
+    -webkit-font-smoothing: antialiased;
+  }
+  header {
+    padding-bottom: 24px;
+    border-bottom: 1.5px solid #e5e5ea;
+  }
+  header h1 {
+    font-size: 46px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    line-height: 1.18;
+    margin-bottom: 10px;
+  }
+  header p {
+    font-size: 22px;
+    color: #6e6e73;
+    line-height: 1.4;
+  }
+  .section-label {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin: 28px 0 18px;
+    font-size: 16px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+  }
+  .section-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 32px;
+    height: 26px;
+    padding: 0 9px;
+    border-radius: 7px;
+    background: #1d1d1f;
+    color: #ffffff;
+    font-size: 14px;
+    font-weight: 700;
+  }
+  .num-chip {
+    width: 26px;
+    height: 26px;
+    border-radius: 7px;
+    background: var(--tone);
+    color: #ffffff;
+    font-size: 14px;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  /* Main 4-node architecture flow */
+  .arch-grid {
+    display: grid;
+    grid-template-columns: 1fr 84px 1.12fr 78px 1.12fr 84px 1fr;
+    align-items: stretch;
+  }
+  .node {
+    border: 1px solid #e5e5ea;
+    border-top: 4px solid var(--tone);
+    border-radius: 14px;
+    padding: 18px 20px;
+    background: #ffffff;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .node-eyebrow {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    color: var(--tone);
+  }
+  .node h2 {
+    font-size: 22px;
+    font-weight: 700;
+    margin-top: 8px;
+    line-height: 1.25;
+  }
+  .node ul {
+    list-style: none;
+    margin-top: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .node li {
+    font-size: 14.5px;
+    color: #48484a;
+    line-height: 1.42;
+    padding-left: 14px;
+    position: relative;
+  }
+  .node li::before {
+    content: "•";
+    position: absolute;
+    left: 0;
+    color: var(--tone);
+    font-weight: 700;
+  }
+  .owner-pill {
+    align-self: flex-start;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: #1d1d1f;
+    background: #f2f3f7;
+    border-radius: 999px;
+    padding: 4px 11px;
+  }
+  .arrow-col {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    color: #6e6e73;
+    font-size: 12px;
+    font-weight: 600;
+    text-align: center;
+    white-space: nowrap;
+  }
+  .arrow-glyph {
+    font-size: 26px;
+    color: #1d1d1f;
+    line-height: 1;
+  }
+
+  /* Return path & 24h dashed exception aligned underneath steps 2-3 */
+  .sub-lanes {
+    margin-top: 16px;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 16px;
+  }
+  .lane-return {
+    border: 1.5px solid #1f9d55;
+    background: #f4fbf7;
+    border-radius: 12px;
+    padding: 13px 18px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    font-size: 14.5px;
+    line-height: 1.45;
+  }
+  .lane-24h {
+    border: 1.5px dashed #c47f00;
+    background: #fffcf3;
+    border-radius: 12px;
+    padding: 13px 18px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    font-size: 14.5px;
+    line-height: 1.45;
+  }
+  .lane-tag {
+    font-size: 12.5px;
+    font-weight: 700;
+    padding: 4px 10px;
+    border-radius: 7px;
+    white-space: nowrap;
+  }
+  .lane-return .lane-tag { background: #ddf3e6; color: #157a40; }
+  .lane-24h .lane-tag { background: #faeec7; color: #8c5a00; }
+
+  /* Capability Matrix: 3 cards */
+  .cap-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 18px;
+  }
+  .cap-card {
+    border: 1px solid #e5e5ea;
+    border-radius: 14px;
+    padding: 18px 20px;
+    background: #ffffff;
+  }
+  .cap-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 12px;
+  }
+  .cap-title {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 18px;
+    font-weight: 700;
+  }
+  .cap-count {
+    font-size: 12.5px;
+    font-weight: 700;
+    color: var(--tone);
+    background: #f5f6f8;
+    border-radius: 999px;
+    padding: 3px 10px;
+  }
+  .cap-list {
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .cap-list li {
+    font-size: 14.5px;
+    color: #48484a;
+    line-height: 1.45;
+  }
+  .cap-list code {
+    font-family: "SF Mono", Menlo, monospace;
+    font-size: 13px;
+    background: #f2f3f7;
+    padding: 1px 6px;
+    border-radius: 5px;
+    color: #1d1d1f;
+  }
+
+  /* Bottom tags bar */
+  .tags-bar {
+    margin-top: 18px;
+    border: 1px solid #e5e5ea;
+    background: #f8f9fb;
+    border-radius: 12px;
+    padding: 13px 18px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 14px;
+    color: #48484a;
+  }
+  .tags-bar strong { color: #1d1d1f; }
+  .pill-group {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .mini-pill {
+    font-size: 12.5px;
+    font-weight: 600;
+    background: #ffffff;
+    border: 1px solid #e5e5ea;
+    border-radius: 999px;
+    padding: 3px 11px;
+    color: #1d1d1f;
+  }
+</style>
+</head>
+<body>
+  <header>
+    <h1>WeChat GPT Bridge 架构：单一 MCP + 本地优先安全边界</h1>
+    <p>无需公网入站端口、只服务本人私聊，把原件归档、离线 OCR、零延迟指令与 24h 防打扰留在自己宿主</p>
+  </header>
+
+  <div class="section-label"><span class="section-badge">01</span>消息、原件与安全边界如何流转</div>
+
+  <section class="arch-grid">
+    <article class="node" style="--tone:#1f9d55">
+      <div>
+        <div class="node-eyebrow"><span class="num-chip">1</span>WECHAT</div>
+        <h2>个人微信私聊</h2>
+        <ul>
+          <li>文字、图片、语音、文件与引用</li>
+          <li>仅本人绑定私聊，不接管群聊</li>
+          <li>单独发 <code>.</code> 可静默刷新 24h 上下文</li>
+        </ul>
+      </div>
+      <span class="owner-pill">移动端唯一入口</span>
+    </article>
+
+    <div class="arrow-col">
+      <span>iLink 长轮询</span>
+      <span class="arrow-glyph">⟶</span>
+      <span>无公网端口</span>
+    </div>
+
+    <article class="node" style="--tone:#0a84ff">
+      <div>
+        <div class="node-eyebrow"><span class="num-chip">2</span>LOCAL BRIDGE</div>
+        <h2>本地桥接与秒回分流</h2>
+        <ul>
+          <li>SQLite 持久队列 + 去重与断线恢复</li>
+          <li><code>/status</code> <code>/find</code> <code>/digest</code> 本地秒回</li>
+          <li>代理环境显式支持 <code>callback_dns=google</code></li>
+        </ul>
+      </div>
+      <span class="owner-pill">Linux systemd / macOS launchd</span>
+    </article>
+
+    <div class="arrow-col">
+      <span>显式授权</span>
+      <span class="arrow-glyph">⟶</span>
+      <span>最小片段</span>
+    </div>
+
+    <article class="node" style="--tone:#c47f00">
+      <div>
+        <div class="node-eyebrow"><span class="num-chip">3</span>LOCAL VAULT</div>
+        <h2>私人收件箱与安全边界</h2>
+        <ul>
+          <li>原件 SHA-256 校验落盘，缓存过期不丢</li>
+          <li>离线图片 OCR（Vision）自动写入索引</li>
+          <li>SSRF 防护网页剪藏 + 原文引用笔记</li>
+        </ul>
+      </div>
+      <span class="owner-pill">0700 私有目录 · 数据不锁死</span>
+    </article>
+
+    <div class="arrow-col">
+      <span>MCP Tunnel</span>
+      <span class="arrow-glyph">⟶</span>
+      <span>签名 Events</span>
+    </div>
+
+    <article class="node" style="--tone:#af52de">
+      <div>
+        <div class="node-eyebrow"><span class="num-chip">4</span>OPENAI DOT</div>
+        <h2>已有个人 Agent</h2>
+        <ul>
+          <li>单一 MCP 暴露通信 + Vault 工具</li>
+          <li>只接收不透明事件 ID，按需读片段</li>
+          <li>拟回复仅给本人草稿，绝不代发</li>
+        </ul>
+      </div>
+      <span class="owner-pill">复用已有账号与能力</span>
+    </article>
+  </section>
+
+  <section class="sub-lanes">
+    <div class="lane-return">
+      <span class="lane-tag">◀ 原路回执</span>
+      <span>所有回复与归档原件均经本地发送队列幂等投递给本人，明确区分「上游受理」与「手机送达」。</span>
+    </div>
+    <div class="lane-24h">
+      <span class="lane-tag">24h 窗口保险丝</span>
+      <span>超过 24h 无来信时不再盲发触发限流：自动转入本地待取件箱，下次任意来信或 <code>/digest</code> 统一交付。</span>
+    </div>
+  </section>
+
+  <div class="section-label"><span class="section-badge">02</span>单一 MCP 通道能力矩阵</div>
+
+  <section class="cap-grid">
+    <div class="cap-card" style="--tone:#1f9d55">
+      <div class="cap-head">
+        <div class="cap-title"><span class="num-chip">A</span>通信与事件底座</div>
+        <span class="cap-count">11 个上游工具</span>
+      </div>
+      <ul class="cap-list">
+        <li>稳定消息 ID、分片回执与处理租约续期</li>
+        <li>状态查询内置 <code>context_window</code> 24h 倒计时</li>
+        <li>空闲 <code>typing</code> 预热恢复自动清除过期报错</li>
+      </ul>
+    </div>
+
+    <div class="cap-card" style="--tone:#0a84ff">
+      <div class="cap-head">
+        <div class="cap-title"><span class="num-chip">B</span>本地 Vault 与知识库</div>
+        <span class="cap-count">15 个扩展工具</span>
+      </div>
+      <ul class="cap-list">
+        <li>原件归档、离线 OCR 检索、视频抽帧与原件回传</li>
+        <li>网页剪藏 <code>vault_clip_url</code>（SSRF 防护 + 确认）</li>
+        <li>带精确字符偏移的引用笔记 + Obsidian ZIP 导出</li>
+      </ul>
+    </div>
+
+    <div class="cap-card" style="--tone:#af52de">
+      <div class="cap-head">
+        <div class="cap-title"><span class="num-chip">C</span>本地快捷指令 &amp; 容灾</div>
+        <span class="cap-count">零云端延迟</span>
+      </div>
+      <ul class="cap-list">
+        <li><code>/status</code> <code>/find</code> <code>/digest</code> <code>/help</code> 离线也能响应</li>
+        <li><code>vault_digest</code> 离线积攒，避免 24h 窗口外丢通知</li>
+        <li><code>respect_system_proxy</code> 适配 macOS 系统代理</li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="tags-bar">
+    <div><strong>安全底线：</strong>仅本人私聊 · 无群聊接管 · 无第三人代发 · 无明文凭据入日志 · 随时导出与卸载</div>
+    <div class="pill-group">
+      <span class="mini-pill">1 Tunnel</span>
+      <span class="mini-pill">1 MCP</span>
+      <span class="mini-pill">26 Tools</span>
+      <span class="mini-pill">Offline-First</span>
+    </div>
+  </section>
+</body>
+</html>

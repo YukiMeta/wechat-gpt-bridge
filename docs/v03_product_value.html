@@ -1,0 +1,450 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>WeChat GPT Bridge：一个微信对话框，顶三样东西</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    width: 1600px;
+    background: #ffffff;
+    color: #1d1d1f;
+    font-family: "Avenir Next", Avenir, "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", sans-serif;
+    padding: 56px 72px 48px;
+    -webkit-font-smoothing: antialiased;
+  }
+  header {
+    padding-bottom: 24px;
+    border-bottom: 1.5px solid #e5e5ea;
+  }
+  header h1 {
+    font-size: 46px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    line-height: 1.18;
+    margin-bottom: 10px;
+  }
+  header p {
+    font-size: 22px;
+    color: #6e6e73;
+    line-height: 1.4;
+  }
+  .section-label {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin: 28px 0 18px;
+    font-size: 16px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    color: #1d1d1f;
+  }
+  .section-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 32px;
+    height: 26px;
+    padding: 0 9px;
+    border-radius: 7px;
+    background: #1d1d1f;
+    color: #ffffff;
+    font-size: 14px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+  }
+
+  /* Hero: 3 stacked cards on left + realistic WeChat preview on right */
+  .hero-grid {
+    display: grid;
+    grid-template-columns: 1fr 48px 540px;
+    align-items: stretch;
+  }
+  .pillars {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .pillar {
+    position: relative;
+    border: 1px solid #e5e5ea;
+    border-left: 4px solid var(--tone);
+    border-radius: 14px;
+    padding: 18px 22px;
+    background: #ffffff;
+    display: grid;
+    grid-template-columns: 200px 1fr;
+    gap: 18px;
+    align-items: center;
+  }
+  .pillar-head {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .eyebrow {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    color: var(--tone);
+  }
+  .num-chip {
+    width: 26px;
+    height: 26px;
+    border-radius: 7px;
+    background: var(--tone);
+    color: #ffffff;
+    font-size: 14px;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .pillar h2 {
+    font-size: 24px;
+    font-weight: 700;
+    line-height: 1.25;
+  }
+  .pillar .sub {
+    font-size: 14px;
+    color: #6e6e73;
+  }
+  .pillar-body {
+    border-left: 1px solid #f0f0f4;
+    padding-left: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .pain {
+    font-size: 14px;
+    color: #6e6e73;
+    line-height: 1.45;
+  }
+  .gain {
+    font-size: 15px;
+    font-weight: 600;
+    color: #1d1d1f;
+    line-height: 1.45;
+    background: #f7f8fa;
+    border-radius: 9px;
+    padding: 8px 12px;
+  }
+  .gain code {
+    font-family: "SF Mono", Menlo, monospace;
+    font-size: 13.5px;
+    background: #ebedf2;
+    padding: 1px 6px;
+    border-radius: 5px;
+  }
+  .eq-col {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 32px;
+    font-weight: 600;
+    color: #8e8e93;
+  }
+
+  /* Authentic WeChat Chat Preview */
+  .wechat-shell {
+    border: 1.5px solid #1d1d1f;
+    border-radius: 18px;
+    background: #f5f5f7;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+  .wechat-topbar {
+    background: #ffffff;
+    border-bottom: 1px solid #e5e5ea;
+    padding: 14px 18px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .wechat-title {
+    font-size: 17px;
+    font-weight: 700;
+    color: #1d1d1f;
+  }
+  .wechat-pill {
+    font-size: 12px;
+    font-weight: 600;
+    color: #1f9d55;
+    background: #eef9f2;
+    border: 1px solid #c9ebd5;
+    border-radius: 999px;
+    padding: 3px 10px;
+  }
+  .chat-stream {
+    padding: 16px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+    flex: 1;
+    justify-content: center;
+  }
+  .row {
+    display: flex;
+    flex-direction: column;
+  }
+  .row.me { align-items: flex-end; }
+  .row.bot { align-items: flex-start; }
+  .bubble {
+    max-width: 92%;
+    padding: 9px 13px;
+    border-radius: 12px;
+    font-size: 14px;
+    line-height: 1.48;
+  }
+  .row.me .bubble {
+    background: #95ec69;
+    color: #1d1d1f;
+    border-bottom-right-radius: 4px;
+    font-weight: 500;
+  }
+  .row.bot .bubble {
+    background: #ffffff;
+    color: #1d1d1f;
+    border: 1px solid #e5e5ea;
+    border-bottom-left-radius: 4px;
+  }
+  .tag-inline {
+    display: inline-block;
+    font-size: 11.5px;
+    font-weight: 700;
+    padding: 1px 7px;
+    border-radius: 5px;
+    margin-right: 6px;
+    vertical-align: 1px;
+  }
+  .tag-blue { background: #eaf4ff; color: #0a84ff; }
+  .tag-green { background: #eef9f2; color: #1f9d55; }
+  .tag-purple { background: #f6edfc; color: #af52de; }
+  .tag-orange { background: #fff1ed; color: #ff5e3a; }
+  .meta-line {
+    font-size: 12px;
+    color: #6e6e73;
+    margin-top: 3px;
+  }
+
+  /* 4-step flywheel */
+  .flow-grid {
+    display: grid;
+    grid-template-columns: 1fr 34px 1fr 34px 1fr 34px 1fr;
+    align-items: stretch;
+  }
+  .flow-step {
+    border: 1px solid #e5e5ea;
+    border-radius: 14px;
+    padding: 16px 18px;
+    background: #ffffff;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .flow-step h3 {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    font-size: 18px;
+    font-weight: 700;
+  }
+  .flow-step p {
+    font-size: 14px;
+    color: #6e6e73;
+    line-height: 1.45;
+  }
+  .pill-out {
+    align-self: flex-start;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: #1d1d1f;
+    background: #f2f3f7;
+    border-radius: 999px;
+    padding: 4px 11px;
+  }
+  .arrow-col {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #8e8e93;
+    font-size: 20px;
+    font-weight: 700;
+  }
+
+  /* Bottom 2 blocks */
+  .bottom-grid {
+    margin-top: 20px;
+    display: grid;
+    grid-template-columns: 440px 1fr;
+    gap: 16px;
+  }
+  .note-box {
+    border-radius: 12px;
+    padding: 13px 18px;
+    font-size: 14.5px;
+    line-height: 1.45;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .note-dashed {
+    border: 1.5px dashed #ff5e3a;
+    background: #fff9f7;
+    color: #1d1d1f;
+  }
+  .note-solid {
+    border: 1.5px solid #1f9d55;
+    background: #f4fbf7;
+    color: #1d1d1f;
+  }
+  .note-tag {
+    font-size: 13px;
+    font-weight: 700;
+    white-space: nowrap;
+    padding: 3px 9px;
+    border-radius: 6px;
+  }
+  .note-dashed .note-tag { background: #ffe8e2; color: #d93f1e; }
+  .note-solid .note-tag { background: #ddf3e6; color: #157a40; }
+</style>
+</head>
+<body>
+  <header>
+    <h1>WeChat GPT Bridge：一个微信对话框，顶三样东西</h1>
+    <p>随手扔像文件传输助手，攒下来像私人收藏夹，有事直接问你已有的 OpenAI Dot</p>
+  </header>
+
+  <div class="section-label"><span class="section-badge">01</span>三样合一 · 个人收件箱体验</div>
+
+  <section class="hero-grid">
+    <div class="pillars">
+      <article class="pillar" style="--tone:#0a84ff">
+        <div class="pillar-head">
+          <div class="eyebrow"><span class="num-chip">1</span>INBOX · 收件箱</div>
+          <h2>随手扔，找得回</h2>
+          <div class="sub">像文件传输助手</div>
+        </div>
+        <div class="pillar-body">
+          <div class="pain">现状：图片、截图、发票、文件 7 天过期，翻记录像大海捞针。</div>
+          <div class="gain">本地持久归档原件 + 离线 OCR 建索引，说「上周蓝沙发」或 <code>/find 发票</code> 秒回原件。</div>
+        </div>
+      </article>
+
+      <article class="pillar" style="--tone:#1f9d55">
+        <div class="pillar-head">
+          <div class="eyebrow"><span class="num-chip">2</span>VAULT · 资料库</div>
+          <h2>攒下来，还能问</h2>
+          <div class="sub">像个人微信收藏</div>
+        </div>
+        <div class="pillar-body">
+          <div class="pain">现状：收藏了几百篇公众号、PDF 与长文，几乎从未真正重开。</div>
+          <div class="gain">经本人确认网页剪藏与短记入库，跨资料提问带原文精确起止出处，支持导出 Obsidian。</div>
+        </div>
+      </article>
+
+      <article class="pillar" style="--tone:#af52de">
+        <div class="pillar-head">
+          <div class="eyebrow"><span class="num-chip">3</span>PERSONAL AGENT</div>
+          <h2>接上最聪明的脑子</h2>
+          <div class="sub">已有 OpenAI Dot</div>
+        </div>
+        <div class="pillar-body">
+          <div class="pain">现状：好用的 Agent 在别处，日常工作材料、灵感和截图却都在微信里。</div>
+          <div class="gain">不切 App、不复制粘贴；只服务本人私聊，按你授权读取片段、执行任务、回可复制草稿。</div>
+        </div>
+      </article>
+    </div>
+
+    <div class="eq-col">=</div>
+
+    <aside class="wechat-shell">
+      <div class="wechat-topbar">
+        <span class="wechat-title">我的 Dot 私人收件箱</span>
+        <span class="wechat-pill">仅本人私聊 · 24h 窗口在线</span>
+      </div>
+      <div class="chat-stream">
+        <div class="row me">
+          <div class="bubble">/find 蓝沙发</div>
+        </div>
+        <div class="row bot">
+          <div class="bubble">
+            <span class="tag-inline tag-blue">本地秒回</span>找到 1 条原件（12-16 · 家居 · OCR 命中）<br>
+            <span class="meta-line">无需唤醒云端模型，直接调回原图</span>
+          </div>
+        </div>
+        <div class="row me">
+          <div class="bubble">收藏里这两篇文章，哪些观点互相冲突？</div>
+        </div>
+        <div class="row bot">
+          <div class="bubble">
+            <span class="tag-inline tag-green">带原文出处</span>共 1 处分歧：A 文 [字符 128–186] 主张直连，B 文 [字符 412–469] 建议加本地队列。
+          </div>
+        </div>
+        <div class="row me">
+          <div class="bubble">/digest</div>
+        </div>
+        <div class="row bot">
+          <div class="bubble">
+            <span class="tag-inline tag-orange">离线待取件</span>汇总 2 条 24h 窗口外积攒的本机任务提醒（备份成功 / 行情周报已归档）。
+          </div>
+        </div>
+      </div>
+    </aside>
+  </section>
+
+  <div class="section-label"><span class="section-badge">02</span>为什么越用越离不开 · 四步复利</div>
+
+  <section class="flow-grid">
+    <div class="flow-step">
+      <div>
+        <h3><span class="num-chip" style="background:#0a84ff">1</span>接进来</h3>
+        <p style="margin-top:8px">一个 Tunnel、单一 MCP、一次微信扫码，复用已有的 Dot 与授权能力。</p>
+      </div>
+      <span class="pill-out">冷启动门槛最低</span>
+    </div>
+    <div class="arrow-col">→</div>
+    <div class="flow-step">
+      <div>
+        <h3><span class="num-chip" style="background:#1f9d55">2</span>随手扔，找得回</h3>
+        <p style="margin-top:8px">原件落盘本地 Vault，OCR 与标签索引让隔周找图、找发票不丢件。</p>
+      </div>
+      <span class="pill-out">跨天复用率</span>
+    </div>
+    <div class="arrow-col">→</div>
+    <div class="flow-step">
+      <div>
+        <h3><span class="num-chip" style="background:#af52de">3</span>问得深，有出处</h3>
+        <p style="margin-top:8px">网页剪藏、原文引用与本地短记越攒越多，Dot 回答基于你的真实资料。</p>
+      </div>
+      <span class="pill-out">高频日活场景</span>
+    </div>
+    <div class="arrow-col">→</div>
+    <div class="flow-step">
+      <div>
+        <h3><span class="num-chip" style="background:#c47f00">4</span>带得走，不锁定</h3>
+        <p style="margin-top:8px">原件、笔记、规则全部在你自己硬盘里，随时导出 ZIP / Obsidian，换后端也能用。</p>
+      </div>
+      <span class="pill-out">长期积累归属本人</span>
+    </div>
+  </section>
+
+  <section class="bottom-grid">
+    <div class="note-box note-dashed">
+      <span class="note-tag">会被替代</span>
+      <span>如果官方未来原生接微信，「纯聊天接入」本身不再稀缺。</span>
+    </div>
+    <div class="note-box note-solid">
+      <span class="note-tag">替代不了</span>
+      <span>留在你本机的原件库、离线 OCR 检索、带出处笔记、本地零延迟指令与 24h 防打扰队列——换任何入口依然为你工作。</span>
+    </div>
+  </section>
+</body>
+</html>

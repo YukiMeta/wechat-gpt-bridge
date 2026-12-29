@@ -10,7 +10,14 @@ import unittest
 
 from unittest.mock import Mock
 
-from vault_runtime import Vault, adapter_class, patch_typing_indicator_recovery
+from vault_runtime import (
+    Vault,
+    adapter_class,
+    context_window_status,
+    handle_local_command,
+    install_local_command_hook,
+    patch_typing_indicator_recovery,
+)
 
 try:
     from wechat_dot_bridge.store import Store
@@ -70,7 +77,9 @@ class VaultTests(unittest.TestCase):
 
     def test_one_connector_advertises_original_tools_and_events(self):
         tools = {t["name"] for t in self.request("tools/list")["result"]["tools"]}
-        self.assertEqual(len(tools), 24)
+        self.assertEqual(len(tools), 26)
+        self.assertIn("vault_digest", tools)
+        self.assertIn("vault_clip_url", tools)
         self.assertIn("vault_read_text", tools)
         self.assertIn("vault_note_set_state", tools)
         self.assertIn("vault_note_save", tools)
@@ -754,5 +763,106 @@ class VaultTests(unittest.TestCase):
             self.assertIsNone(indicator.status()["last_error"])
         finally:
             indicator.close()
+
+    def test_24h_context_window_and_deferred_digest_flow(self):
+        status0 = self.call("get_weixin_status")["structuredContent"]
+        self.assertEqual(status0["context_window"]["proactive_window_status"], "missing")
+        self.assertEqual(status0["context_window"]["remaining_seconds"], 0)
+        self.inbound("win-1", "hi", media=False)
+        status1 = self.call("get_weixin_status")["structuredContent"]
+        self.assertEqual(status1["context_window"]["proactive_window_status"], "active")
+        self.assertEqual(status1["context_window"]["remaining_seconds"], 86400)
+        # Advance 21 hours -> expiring_soon
+        self.clock += 21 * 3600
+        status2 = self.call("get_weixin_status")["structuredContent"]
+        self.assertEqual(status2["context_window"]["proactive_window_status"], "expiring_soon")
+        # Advance past 24 hours -> expired; enqueue deferred digest instead of blind send
+        self.clock += 4 * 3600
+        status3 = self.call("get_weixin_status")["structuredContent"]
+        self.assertEqual(status3["context_window"]["proactive_window_status"], "expired")
+        enq = self.call("vault_digest", action="enqueue", digest_id="dig_1", title="每日备份", text="数据库校验通过", source="cron")
+        self.assertFalse(enq["isError"], enq)
+        listed = self.call("vault_digest", action="list")["structuredContent"]
+        self.assertEqual(len(listed["items"]), 1)
+        self.assertEqual(listed["context_window"]["deferred_digest_count"], 1)
+        acked = self.call("vault_digest", action="ack", digest_ids=["dig_1"])["structuredContent"]
+        self.assertEqual(acked, {"acknowledged": 1, "remaining": 0})
+
+    def test_offline_ocr_indexes_saved_images_for_search(self):
+        vault_ocr = Vault(self.root / "vault-ocr", ocr_fn=lambda data: "增值税电子普通发票 金额 1280元 蓝色沙发")
+        adapter = adapter_class(vault_ocr)(self.bridge)
+        mid, aid = self.inbound("ocr-1", "发票截图", media=True)
+        saved = adapter.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                "params": {"name": "vault_save", "arguments": {"message_id": mid, "attachment_id": aid, "tags": ["票据"]}}})["result"]
+        self.assertFalse(saved["isError"], saved)
+        self.assertTrue(saved["structuredContent"]["ocr_indexed"])
+        found = adapter.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                                "params": {"name": "vault_search", "arguments": {"query": "1280元"}}})["result"]["structuredContent"]["items"]
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0]["vault_id"], saved["structuredContent"]["vault_id"])
+
+    def test_local_slash_commands_bypass_dot_and_refresh_context(self):
+        from wechat_dot_bridge.store import Store as BridgeStore
+
+        vault_cmd = Vault(self.root / "vault-cmd", ocr_fn=lambda data: "订单号 A8899 蓝色沙发")
+        scope = vault_cmd.scope(self.store.get_binding())
+        vault_cmd.save(scope, "att-1", self.clock, "sofa.png", "image", self.picture, ["家居"])
+        vault_cmd.digest_enqueue(scope, "d1", "夜间任务", "同步完成", source="cron", created_at=self.clock)
+
+        reply_help = handle_local_command(self.store, vault_cmd, "/help")
+        self.assertIn("/status", reply_help)
+        reply_find = handle_local_command(self.store, vault_cmd, "/find A8899")
+        self.assertIn("sofa.png", reply_find)
+        self.assertIn("OCR", reply_find)
+        self.assertIsNone(handle_local_command(self.store, vault_cmd, "普通聊天消息"))
+
+        # Hook into a fresh Store subclass so we verify ingest interception cleanly
+        class LocalStore(BridgeStore):
+            pass
+
+        local_store = LocalStore(self.root / "cmd-bridge", clock=lambda: self.clock)
+        self.addCleanup(local_store.close)
+        local_store.import_binding(dict(id="test-account", owner="test-owner", token="fixture-only", base_url="https://ilinkai.weixin.qq.com"))
+        local_store.set_enabled(True)
+        install_local_command_hook(LocalStore, vault_cmd)
+        forwarded = []
+        local_store.ingest(
+            "test-account",
+            [dict(source_id="cmd-digest", peer="test-owner", text="/digest", created_at=self.clock, context_token="fresh-ctx")],
+            "c1",
+            after_commit=lambda ids: forwarded.extend(ids),
+        )
+        # Local command must NOT trigger Dot/typing callback and must mark work completed + queue local reply
+        self.assertEqual(forwarded, [])
+        row = local_store.db.execute("SELECT id FROM messages WHERE source_id='cmd-digest'").fetchone()
+        self.assertEqual(local_store.work_status(row["id"])["state"], "completed")
+        reply_row = local_store.db.execute("SELECT text, status FROM replies WHERE message_id=?", (row["id"],)).fetchone()
+        self.assertIn("夜间任务", reply_row["text"])
+        self.assertEqual(reply_row["status"], "queued")
+        self.assertEqual(vault_cmd.status(scope)["pending_digests"], 0)
+
+    def test_clip_url_validates_ssrf_and_supports_verified_quote_citations(self):
+        html = b"<html><head><title>Test Note</title><script>alert(1)</script></head><body><h1>Heading</h1><p>Alpha beta gamma quote.</p></body></html>"
+        adapter = adapter_class(self.vault, clip_fetcher=lambda url: (html, "text/html"))(self.bridge)
+        # Reject insecure/private URLs before any fetch
+        for bad in ("http://example.com/a", "https://127.0.0.1/secret", "https://localhost/x", "https://192.168.1.1/y"):
+            res = adapter.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                  "params": {"name": "vault_clip_url", "arguments": {"url": bad, "confirmed_by_owner": True}}})["result"]
+            self.assertTrue(res["isError"], bad)
+        ok = adapter.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                             "params": {"name": "vault_clip_url", "arguments": {"url": "https://example.com/article", "tags": ["研究"], "confirmed_by_owner": True}}})["result"]
+        self.assertFalse(ok["isError"], ok)
+        vid = ok["structuredContent"]["vault_id"]
+        read = self.call("vault_read_text", vault_id=vid, expected_revision=1, confirmed_by_owner=True, query="Alpha beta")
+        self.assertFalse(read["isError"], read)
+        passage = read["structuredContent"]["passages"][0]
+        self.assertIn("Alpha beta", passage["text"])
+        self.assertNotIn("alert(1)", passage["text"])
+        # Can immediately save an owner-confirmed note citing the exact clipped quote offset
+        note = self.call("vault_note_save", note_id="clip-note-1", expected_revision=0, title="剪藏要点", text="核心引文",
+                         sources=[{"vault_id": vid, "expected_revision": 1,
+                                   "passages": [{"start": passage["match_start"], "end": passage["match_end"], "quote": "Alpha beta"}]}],
+                         confirmed_by_owner=True)
+        self.assertFalse(note["isError"], note)
 
 if __name__ == "__main__": unittest.main()

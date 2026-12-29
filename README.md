@@ -4,7 +4,7 @@
 
 随手扔像文件传输助手，攒下来像微信收藏，有事直接问自己的 Dot。无需为了 AI 再切一个 App，也不用另建一个模型机器人。
 
-![WeChat GPT Bridge 产品愿景：垃圾箱、收藏夹和个人 Agent 合一](docs/v02_product_value.png)
+![WeChat GPT Bridge 产品愿景：垃圾箱、收藏夹和个人 Agent 合一](docs/v03_product_value.png)
 
 *产品愿景示意图，展示目标体验而非现有功能截图。“带不走”指持续积累所产生的价值与使用习惯；产品仍应支持数据导出和删除，不靠锁住用户资料留存。*
 
@@ -20,7 +20,7 @@ python3 prepare_runtime.py --fetch         # 下载固定版本源码，不启�
 python3 prepare_runtime.py --test          # 明确同意后试跑上游锁定依赖与测试
 ```
 
-新增 [单一 MCP 私人收件箱](VAULT_SETUP.md) 实验扩展：同一 Tunnel 暴露 11 个通信工具和 13 个本地归档及记忆工具；本人显式保存附件后，即使桥接缓存过期仍可按用户所在时区的日期与标签查询、预览候选、撤销归档并恢复、回传原件、在宿主用 FFmpeg 截取归档视频的一帧、把选定原件和来源清单打包为 ZIP 返还自己；可在本人逐条确认后保存带原件出处、可编辑、可撤销和可导出的短记或总结，并按本人选择导出 Obsidian 兼容的 Markdown 快照（非自动同步）；也能按关键词在已选 UTF-8 文档中检索带出处的原文片段。已通过固定上游 SDK/Store 合成测试，独立真实账号、自动安装和手机收件仍未验收。
+新增 [单一 MCP 私人收件箱](VAULT_SETUP.md) 实验扩展：同一 Tunnel 暴露 11 个通信工具和 15 个本地归档及记忆工具（共 26 个工具）；本人显式保存附件后，图片自动执行本地离线 OCR 建索引（macOS Vision / 可选 Tesseract），即使桥接缓存过期仍可按用户所在时区的日期、标签与图内文字查询、预览候选、撤销归档并恢复、回传原件、在宿主用 FFmpeg 截取归档视频的一帧、经本人确认剪藏公开 HTTPS 网页为 Markdown（SSRF/TLS 强校验）、把选定原件和来源清单打包为 ZIP 返还自己；可在本人逐条确认后保存带原件出处、可编辑、可撤销和可导出的短记或总结，并按本人选择导出 Obsidian 兼容的 Markdown 快照（非自动同步）；也能按关键词在已选 UTF-8 文档中检索带出处的原文片段。状态查询内置 24 小时 iLink 主动窗口倒计时，支持 `vault_digest` 离线待取件箱以及 `/status`、`/find`、`/digest`、`/help` 本地零延迟快捷指令。已通过固定上游 SDK/Store 合成测试，独立真实账号、自动安装和手机收件仍未验收。
 
 另提供 [macOS launchd 实验安装器](MACOS_SETUP.md)，兼容本人常驻 Mac，但不依赖作者设备。需要自己的长期在线 Linux 主机或 Mac，以及 ChatGPT 开发者插件、Secure MCP Tunnel 和 MCP Events 权限。缺少权限时不得改用他人的连接或密钥。
 
@@ -41,9 +41,9 @@ python3 prepare_runtime.py --test          # 明确同意后试跑上游锁定�
 
 只服务本人私聊，不接管群聊、不代替用户向他人发消息、不默认读微信历史或收藏、不主动向第三方转发个人资料。
 
-### 接入技术示意（目标链路）
+### 接入技术示意（架构与安全边界）
 
-![微信到 Dot 的双向消息桥接示意](docs/v01_wechat_dot_bridge.png)
+![微信到 Dot 的双向消息桥接与本地优先安全架构](docs/v03_architecture.png)
 
 ## 把海报发给你的 Dot / GPT
 

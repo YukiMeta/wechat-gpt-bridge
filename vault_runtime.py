@@ -29,6 +29,9 @@ DEFAULT_QUOTA = 1024**3
 EXPORT_MAX = 18 * 1024**2
 EXPORT_COUNT = 10
 NOTE_LIMIT = 1000
+DIGEST_LIMIT = 50
+ILINK_WINDOW_SECONDS = 86400
+ILINK_EXPIRING_SOON_SECONDS = 4 * 3600
 TEXT_MAX = 2 * 1024**2
 TEXT_PAGE = 4000
 ID = {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"}
@@ -41,7 +44,7 @@ def _tool(name, description, properties, required, readonly):
             "inputSchema": {"type": "object", "properties": properties,
                             "required": required, "additionalProperties": False},
             "annotations": {"readOnlyHint": readonly, "destructiveHint": name in ("vault_trash", "vault_note_set_state"),
-                            "idempotentHint": True, "openWorldHint": name in ("vault_return", "vault_video_frame", "vault_export")}}
+                            "idempotentHint": True, "openWorldHint": name in ("vault_return", "vault_video_frame", "vault_export", "vault_clip_url")}}
 
 
 TOOLS = [
@@ -105,6 +108,20 @@ TOOLS = [
            "query": {"type": "string", "minLength": 1, "maxLength": 120}},
           ["vault_id","expected_revision","confirmed_by_owner"], True),
     _tool("vault_status", "Read active/trash counts and bytes of this owner's archive, not paths or content. Both count toward quota.", {}, [], True),
+    _tool("vault_digest", "Manage this owner's local deferred digest queue used when the 24-hour WeChat iLink proactive window has expired or for batched updates. action=enqueue stores a bounded local summary without hitting WeChat; action=list returns pending items and window status; action=ack marks listed digest_ids delivered.",
+          {"action": {"type": "string", "enum": ["enqueue", "list", "ack"]},
+           "digest_id": ID,
+           "title": {"type": "string", "minLength": 1, "maxLength": 120},
+           "text": {"type": "string", "minLength": 1, "maxLength": 2000},
+           "source": {"type": "string", "minLength": 1, "maxLength": 64},
+           "digest_ids": {"type": "array", "minItems": 1, "maxItems": 20, "items": ID},
+           "limit": {"type": "integer", "minimum": 1, "maximum": 20}},
+          ["action"], False),
+    _tool("vault_clip_url", "Fetch one owner-confirmed public HTTPS web page or article (strict SSRF and TLS checks, no redirects, no private IPs) and save clean UTF-8 Markdown into this owner's Vault so vault_read_text, vault_note_save and vault_export can cite it. Never fetch URLs without confirmed_by_owner=true.",
+          {"url": {"type": "string", "minLength": 10, "maxLength": 2048},
+           "tags": {"type": "array", "maxItems": 20, "items": {"type": "string", "maxLength": 80}},
+           "confirmed_by_owner": {"type": "boolean", "const": True}},
+          ["url", "confirmed_by_owner"], False),
 ]
 
 
@@ -167,10 +184,11 @@ def _private_file(path: Path, *, create=False):
 
 
 class Vault:
-    def __init__(self, root: Path, quota=DEFAULT_QUOTA):
+    def __init__(self, root: Path, quota=DEFAULT_QUOTA, ocr_fn=None):
         from wechat_dot_bridge.private_paths import _private_directory
         self.root = _private_directory(root)
         self.quota = quota
+        self.ocr_fn = ocr_fn
         self.lock = threading.RLock()
         # Per-owner scope ensures rebinding does not expose a prior vault.
         self.dbpath = self.root / "vault.sqlite3"
@@ -188,6 +206,8 @@ class Vault:
                 db.execute("ALTER TABLE items ADD COLUMN trashed INTEGER NOT NULL DEFAULT 0")
             if "revision" not in columns:
                 db.execute("ALTER TABLE items ADD COLUMN revision INTEGER NOT NULL DEFAULT 1")
+            if "ocr_text" not in columns:
+                db.execute("ALTER TABLE items ADD COLUMN ocr_text TEXT NOT NULL DEFAULT ''")
             db.execute("CREATE INDEX IF NOT EXISTS item_dates ON items(owner_scope,day,kind)")
             db.execute("""CREATE TABLE IF NOT EXISTS notes (
                 owner_scope TEXT NOT NULL, id TEXT NOT NULL, revision INTEGER NOT NULL,
@@ -196,6 +216,10 @@ class Vault:
                 PRIMARY KEY(owner_scope,id))""")
             if "trashed" not in {c[1] for c in db.execute("PRAGMA table_info(notes)")}:
                 db.execute("ALTER TABLE notes ADD COLUMN trashed INTEGER NOT NULL DEFAULT 0")
+            db.execute("""CREATE TABLE IF NOT EXISTS digest_queue (
+                owner_scope TEXT NOT NULL, id TEXT NOT NULL, title TEXT NOT NULL,
+                body TEXT NOT NULL, source TEXT NOT NULL, created_at REAL NOT NULL,
+                delivered_at REAL, PRIMARY KEY(owner_scope,id))""")
 
     @contextmanager
     def db(self):
@@ -243,6 +267,14 @@ class Vault:
         day = datetime.fromtimestamp(created_at, timezone.utc).date().isoformat()
         digest = _hash(data)
         item_id = "vault_" + _hash(json.dumps([scope, source_id, digest]).encode())
+        ocr_text = ""
+        if kind == "image" and self.ocr_fn is not None:
+            try:
+                extracted = self.ocr_fn(data)
+                if isinstance(extracted, str):
+                    ocr_text = extracted[:8000].strip()
+            except Exception:
+                ocr_text = ""
         with self.db() as db:
             row = db.execute("SELECT * FROM items WHERE owner_scope=? AND id=?", (scope, item_id)).fetchone()
             if row:
@@ -267,18 +299,25 @@ class Vault:
                     finally: os.close(parent)
                 finally:
                     if os.path.exists(tmp): os.unlink(tmp)
-            db.execute("INSERT INTO items (owner_scope,id,source_id,day,name,kind,digest,size,tags,search_text,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            search_parts = [name, *tags]
+            if ocr_text:
+                search_parts.append(ocr_text)
+            db.execute("INSERT INTO items (owner_scope,id,source_id,day,name,kind,digest,size,tags,search_text,created_at,ocr_text) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                        (scope, item_id, source_id, day, name, kind, digest, len(data),
-                        json.dumps(tags, ensure_ascii=False), _norm(" ".join([name, *tags])), created_at))
+                        json.dumps(tags, ensure_ascii=False), _norm(" ".join(search_parts)), created_at, ocr_text))
             return self.metadata(db.execute("SELECT * FROM items WHERE owner_scope=? AND id=?", (scope, item_id)).fetchone())
 
     @staticmethod
     def metadata(row, zone=None):
         stamp = row["created_at"]
+        ocr_text = row["ocr_text"] if "ocr_text" in row.keys() else ""
         value = {"vault_id": row["id"], "date_utc": row["day"], "name": row["name"],
                  "kind": row["kind"], "sha256": row["digest"], "bytes": row["size"], "tags": json.loads(row["tags"]),
                  "date_precision": "day" if stamp is None else "timestamp",
                  "state": "trash" if row["trashed"] else "active", "revision": row["revision"]}
+        if ocr_text:
+            value["ocr_indexed"] = True
+            value["ocr_chars"] = len(ocr_text)
         if stamp is not None:
             instant = datetime.fromtimestamp(stamp, timezone.utc)
             value["created_at_utc"] = instant.isoformat()
@@ -621,15 +660,257 @@ class Vault:
                        (target,datetime.now(timezone.utc).timestamp(),scope,note_id,rev))
             return self._note_metadata(db,scope,db.execute("SELECT * FROM notes WHERE owner_scope=? AND id=?", (scope,note_id)).fetchone())
 
+    def digest_enqueue(self, scope, digest_id, title, text, source="local", created_at=None):
+        if not isinstance(title, str) or not title.strip() or not isinstance(text, str) or not text.strip():
+            raise _error("vault_digest_invalid")
+        if not isinstance(source, str) or not source.strip():
+            source = "local"
+        stamp = datetime.now(timezone.utc).timestamp() if created_at is None else float(created_at)
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            existing = db.execute("SELECT * FROM digest_queue WHERE owner_scope=? AND id=?", (scope, digest_id)).fetchone()
+            if existing:
+                return self._digest_row(existing)
+            pending = db.execute("SELECT count(*) FROM digest_queue WHERE owner_scope=? AND delivered_at IS NULL", (scope,)).fetchone()[0]
+            if pending >= DIGEST_LIMIT:
+                raise _error("vault_digest_queue_full")
+            db.execute("INSERT INTO digest_queue(owner_scope,id,title,body,source,created_at,delivered_at) VALUES(?,?,?,?,?,?,NULL)",
+                       (scope, digest_id, title.strip()[:120], text.strip()[:2000], source.strip()[:64], stamp))
+            row = db.execute("SELECT * FROM digest_queue WHERE owner_scope=? AND id=?", (scope, digest_id)).fetchone()
+            return self._digest_row(row)
+
+    @staticmethod
+    def _digest_row(row):
+        return {
+            "digest_id": row["id"],
+            "title": row["title"],
+            "text": row["body"],
+            "source": row["source"],
+            "created_at_utc": datetime.fromtimestamp(row["created_at"], timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
+            "delivered": row["delivered_at"] is not None,
+        }
+
+    def digest_list(self, scope, limit=10):
+        with self.db() as db:
+            rows = db.execute(
+                "SELECT * FROM digest_queue WHERE owner_scope=? AND delivered_at IS NULL ORDER BY created_at ASC, id ASC LIMIT ?",
+                (scope, limit + 1),
+            ).fetchall()
+        return {"items": [self._digest_row(row) for row in rows[:limit]], "more": len(rows) > limit}
+
+    def digest_ack(self, scope, digest_ids, delivered_at=None):
+        if not isinstance(digest_ids, (list, tuple)) or not digest_ids:
+            raise _error("vault_digest_invalid")
+        stamp = datetime.now(timezone.utc).timestamp() if delivered_at is None else float(delivered_at)
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            acked = 0
+            for did in dict.fromkeys(digest_ids):
+                cur = db.execute(
+                    "UPDATE digest_queue SET delivered_at=? WHERE owner_scope=? AND id=? AND delivered_at IS NULL",
+                    (stamp, scope, did),
+                )
+                acked += cur.rowcount
+            remaining = db.execute(
+                "SELECT count(*) FROM digest_queue WHERE owner_scope=? AND delivered_at IS NULL", (scope,)
+            ).fetchone()[0]
+        return {"acknowledged": acked, "remaining": remaining}
+
     def status(self, scope):
         with self.db() as db:
             active = db.execute("SELECT count(*),coalesce(sum(size),0) FROM items WHERE owner_scope=? AND trashed=0", (scope,)).fetchone()
             trash = db.execute("SELECT count(*),coalesce(sum(size),0) FROM items WHERE owner_scope=? AND trashed=1", (scope,)).fetchone()
+            notes = db.execute("SELECT count(*) FROM notes WHERE owner_scope=? AND trashed=0", (scope,)).fetchone()[0]
+            pending_digests = db.execute("SELECT count(*) FROM digest_queue WHERE owner_scope=? AND delivered_at IS NULL", (scope,)).fetchone()[0]
         return {"files": active[0], "bytes": active[1], "trash_files": trash[0], "trash_bytes": trash[1],
-                "total_bytes": active[1]+trash[1], "quota_bytes": self.quota}
+                "total_bytes": active[1]+trash[1], "quota_bytes": self.quota,
+                "notes": notes, "pending_digests": pending_digests}
 
 
-def adapter_class(vault):
+def context_window_status(store, vault=None, scope=None, now=None):
+    """Compute WeChat iLink 24-hour proactive context window status without exposing tokens."""
+    current = store.clock() if now is None else float(now)
+    binding = store.get_binding()
+    deferred = 0
+    if vault is not None and binding is not None:
+        owner_scope = scope or vault.scope(binding)
+        deferred = vault.status(owner_scope)["pending_digests"]
+    if not binding:
+        return {
+            "has_context": False,
+            "window_seconds": ILINK_WINDOW_SECONDS,
+            "last_inbound_at_utc": None,
+            "context_age_seconds": None,
+            "remaining_seconds": 0,
+            "proactive_window_status": "missing",
+            "deferred_digest_count": deferred,
+        }
+    with store.lock:
+        row = store.db.execute(
+            "SELECT created_at FROM messages WHERE account=? AND peer=? AND context_token IS NOT NULL "
+            "ORDER BY created_at DESC, rowid DESC LIMIT 1",
+            (binding["id"], binding["owner"]),
+        ).fetchone()
+    if row is None or row["created_at"] is None:
+        return {
+            "has_context": False,
+            "window_seconds": ILINK_WINDOW_SECONDS,
+            "last_inbound_at_utc": None,
+            "context_age_seconds": None,
+            "remaining_seconds": 0,
+            "proactive_window_status": "missing",
+            "deferred_digest_count": deferred,
+        }
+    last_ts = float(row["created_at"])
+    age = max(0, int(current - last_ts))
+    remaining = max(0, ILINK_WINDOW_SECONDS - age)
+    if remaining == 0:
+        state = "expired"
+    elif remaining <= ILINK_EXPIRING_SOON_SECONDS:
+        state = "expiring_soon"
+    else:
+        state = "active"
+    return {
+        "has_context": True,
+        "window_seconds": ILINK_WINDOW_SECONDS,
+        "last_inbound_at_utc": datetime.fromtimestamp(last_ts, timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
+        "context_age_seconds": age,
+        "remaining_seconds": remaining,
+        "proactive_window_status": state,
+        "deferred_digest_count": deferred,
+    }
+
+
+def _format_duration(seconds: int) -> str:
+    hours, rem = divmod(max(0, int(seconds)), 3600)
+    minutes = rem // 60
+    if hours:
+        return f"{hours}h {minutes}m"
+    return f"{minutes}m"
+
+
+def parse_local_command(text: str):
+    """Return (command, argument) only for exact supported local slash commands."""
+    if not isinstance(text, str):
+        return None
+    stripped = text.strip()
+    if not stripped.startswith("/"):
+        return None
+    if stripped in ("/status", "/digest", "/help"):
+        return stripped, ""
+    if stripped == "/find":
+        return "/find", ""
+    if stripped.startswith("/find ") and "\n" not in stripped:
+        return "/find", stripped[6:].strip()
+    return None
+
+
+def handle_local_command(store, vault, text: str) -> str | None:
+    """Execute deterministic zero-latency local command; returns reply text or None."""
+    parsed = parse_local_command(text)
+    if parsed is None:
+        return None
+    cmd, arg = parsed
+    binding = store.get_binding()
+    if not binding:
+        return "[本地指令] 当前尚未绑定微信账号。"
+    scope = vault.scope(binding)
+    if cmd == "/help":
+        return (
+            "[本地零延迟指令]\n"
+            "/status — 查看绑定、24h 窗口倒计时与收件箱计数\n"
+            "/find <关键词> — 离线检索本地 Vault 原件（含 OCR）与笔记\n"
+            "/digest — 读取并签收 24h 窗口外积攒的本地待取件摘要\n"
+            ". — 静默刷新 24h 上下文窗口（不唤醒 Dot）"
+        )
+    if cmd == "/status":
+        win = context_window_status(store, vault, scope)
+        st = vault.status(scope)
+        rem_text = (
+            f"剩余 {_format_duration(win['remaining_seconds'])}"
+            if win["remaining_seconds"] > 0
+            else "已到期（本次来信已刷新）"
+        )
+        return (
+            f"[本地状态] 账号：{binding['status']}（{'启用' if binding['enabled'] else '暂停'}）\n"
+            f"24h 主动窗口：{win['proactive_window_status']}（{rem_text}）\n"
+            f"Vault 归档：{st['files']} 个原件 / {st['notes']} 条笔记\n"
+            f"待取件摘要：{st['pending_digests']} 条"
+        )
+    if cmd == "/find":
+        if not arg:
+            return "[本地检索] 用法：/find <关键词>（例如 /find 蓝沙发）"
+        items = vault.search(scope, query=arg, limit=5)["items"]
+        notes = vault.note_search(scope, query=arg, limit=3)["notes"]
+        if not items and not notes:
+            return f"[本地检索] 未在本地 Vault 找到包含「{arg}」的原件或笔记。"
+        lines = [f"[本地检索] 关键词「{arg}」命中："]
+        for idx, item in enumerate(items, 1):
+            ocr_hint = " · OCR" if item.get("ocr_indexed") else ""
+            tags = (" #" + " #".join(item["tags"][:3])) if item.get("tags") else ""
+            lines.append(f"{idx}. [{item['kind']}] {item['name']} ({item['date_utc']}{ocr_hint}){tags} · {item['vault_id'][:14]}")
+        for idx, note in enumerate(notes, 1):
+            lines.append(f"N{idx}. [笔记] {note['title']} · {note['note_id']}")
+        lines.append("提示：直接对 Dot 说「发回第 1 个原件」即可调回原文件。")
+        return "\n".join(lines)
+    if cmd == "/digest":
+        pending = vault.digest_list(scope, limit=10)
+        items = pending["items"]
+        if not items:
+            return "[本地待取件箱] 当前没有积攒的离线摘要。"
+        lines = [f"[本地待取件箱] 共 {len(items)} 条未读摘要："]
+        for idx, item in enumerate(items, 1):
+            lines.append(f"{idx}. 【{item['title']}】({item['source']})\n{item['text']}")
+        vault.digest_ack(scope, [item["digest_id"] for item in items])
+        if pending["more"]:
+            lines.append("还有更多待取件摘要，可再次发送 /digest 查看。")
+        return "\n".join(lines)
+    return None
+
+
+def install_local_command_hook(store_cls, vault):
+    """Intercept exact local slash commands right after Store.ingest commits.
+
+    Replies are queued directly via Store.queue_reply(final=True), completing
+    message_work immediately so Dot/Events are not woken and latency stays local.
+    """
+    if getattr(store_cls, "_wgb_local_cmd_patched", False):
+        return store_cls
+    original_ingest = store_cls.ingest
+
+    def _ingest_with_local_commands(self, account_id, messages, cursor, *, context_only=False, after_commit=None):
+        handled = []
+        if context_only:
+            return original_ingest(self, account_id, messages, cursor, context_only=True, after_commit=after_commit)
+
+        def wrapped_after_commit(new_ids):
+            non_local = []
+            for mid in new_ids:
+                try:
+                    with self.lock:
+                        row = self.db.execute("SELECT text FROM messages WHERE id=?", (mid,)).fetchone()
+                        has_att = self.db.execute("SELECT 1 FROM attachments WHERE message_id=? LIMIT 1", (mid,)).fetchone()
+                        has_quote = self.db.execute("SELECT 1 FROM message_quotes WHERE message_id=? LIMIT 1", (mid,)).fetchone()
+                    if row and not has_att and not has_quote:
+                        reply_text = handle_local_command(self, vault, row["text"])
+                        if reply_text is not None:
+                            self.queue_reply(mid, reply_text, reply_key="localcmd_" + mid, final=True)
+                            handled.append(mid)
+                            continue
+                except Exception:
+                    pass
+                non_local.append(mid)
+            if non_local and after_commit is not None:
+                after_commit(tuple(non_local))
+
+        return original_ingest(self, account_id, messages, cursor, context_only=False, after_commit=wrapped_after_commit)
+
+    store_cls.ingest = _ingest_with_local_commands
+    store_cls._wgb_local_cmd_patched = True
+    return store_cls
+
+
+def adapter_class(vault, *, clip_proxy=None, clip_dns="system", clip_fetcher=None):
     """Extend the pinned SDK's discovery and call dispatch; unchanged Events."""
     import anyio
     import mcp_types as types
@@ -646,7 +927,17 @@ def adapter_class(vault):
 
         async def _call_tool(self, ctx, params):
             if params.name not in schemas:
-                return await super()._call_tool(ctx, params)
+                result = await super()._call_tool(ctx, params)
+                if params.name == "get_weixin_status":
+                    dumped = result.model_dump(by_alias=True, exclude_none=True)
+                    structured = dumped.get("structuredContent")
+                    if not dumped.get("isError") and isinstance(structured, dict):
+                        window = await anyio.to_thread.run_sync(context_window_status, self.bridge.store, vault)
+                        enriched = {**structured, "context_window": window}
+                        dumped["structuredContent"] = enriched
+                        dumped["content"] = [{"type": "text", "text": json.dumps(enriched, ensure_ascii=False)}]
+                        return types.CallToolResult.model_validate(dumped)
+                return result
             raw = dict(ctx.params or {})
             args = raw.get("arguments", {})
             if set(raw) - {"name", "arguments", "_meta"} or not Draft202012Validator(schemas[params.name]).is_valid(args):
@@ -694,12 +985,44 @@ def adapter_class(vault):
             finally:
                 media_lock.release()
 
+        def _clip_url(self, args):
+            store = self.bridge.store
+            with store.lock:
+                binding = store._binding()
+                if not binding["enabled"] or binding["status"] != "ready":
+                    raise BridgeError("account_disabled")
+                if args.get("confirmed_by_owner") is not True:
+                    raise BridgeError("vault_owner_confirmation_required")
+                scope = vault.scope(binding)
+            from vault_clip import clip_url
+            clipped = clip_url(args["url"], proxy=clip_proxy, dns=clip_dns, fetcher=clip_fetcher, clock=store.clock)
+            with store.lock:
+                binding = store._binding()
+                if not binding["enabled"] or binding["status"] != "ready":
+                    raise BridgeError("account_disabled")
+                if vault.scope(binding) != scope:
+                    raise BridgeError("vault_binding_changed")
+                clip_tags = list(dict.fromkeys(["web-clip", clipped["host"], *args.get("tags", [])]))[:20]
+                saved = vault.save(
+                    scope,
+                    "clip:" + _hash(args["url"].encode("utf-8"))[:24],
+                    store.clock(),
+                    clipped["filename"],
+                    "file",
+                    clipped["data"],
+                    clip_tags,
+                )
+            result = {**saved, "title": clipped["title"], "source_url": clipped["source_url"], "chars": clipped["chars"]}
+            return {"structuredContent": result, "content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}], "isError": False}
+
         def _vault_call(self, name, args):
             store = self.bridge.store
             preview_content = []
             try:
                 if name == "vault_video_frame":
                     return self._video_frame(args)
+                if name == "vault_clip_url":
+                    return self._clip_url(args)
                 with store.lock:
                     binding = store._binding()
                     scope = vault.scope(binding)
@@ -745,6 +1068,22 @@ def adapter_class(vault):
                         result = vault.read_text(scope, **args)
                     elif name == "vault_status":
                         result = vault.status(scope)
+                    elif name == "vault_digest":
+                        action = args["action"]
+                        if action == "enqueue":
+                            if not args.get("digest_id") or not args.get("title") or not args.get("text"):
+                                raise BridgeError("vault_digest_invalid")
+                            result = vault.digest_enqueue(
+                                scope, args["digest_id"], args["title"], args["text"],
+                                source=args.get("source", "dot"), created_at=store.clock(),
+                            )
+                        elif action == "list":
+                            result = vault.digest_list(scope, limit=args.get("limit", 10))
+                            result["context_window"] = context_window_status(store, vault, scope)
+                        else:
+                            if not args.get("digest_ids"):
+                                raise BridgeError("vault_digest_invalid")
+                            result = vault.digest_ack(scope, args["digest_ids"], delivered_at=store.clock())
                     else:
                         # A current owner message, active lease and explicit reply key are required.
                         mid = args["message_id"]
@@ -808,7 +1147,8 @@ def main(argv=None):
             or git_output(source, "status", "--porcelain", "--untracked-files=all")):
         parser.error("requires a clean, pinned upstream checkout")
     sys.path.insert(0, str(source))
-    from wechat_dot_bridge import sdk_adapter, cli, typing as bridge_typing
+    from wechat_dot_bridge import sdk_adapter, cli, store as bridge_store, typing as bridge_typing
+    from vault_ocr import extract_image_text
     # Set only within this opt-in process; do not modify upstream source or the live service.
     config = json.loads(args.config.read_text())
     state = Path(config["state_dir"]).expanduser().absolute()
@@ -818,7 +1158,13 @@ def main(argv=None):
         if root == protected or root in protected.parents or protected in root.parents:
             parser.error("vault must be separate from bridge state, configuration and source code")
     patch_typing_indicator_recovery(bridge_typing)
-    sdk_adapter.SDKAdapter = adapter_class(Vault(root))
+    vault = Vault(root, ocr_fn=extract_image_text)
+    install_local_command_hook(bridge_store.Store, vault)
+    sdk_adapter.SDKAdapter = adapter_class(
+        vault,
+        clip_proxy=config.get("callback_proxy"),
+        clip_dns=config.get("callback_dns", "system"),
+    )
     return cli.main(["--config", str(args.config), "serve"])
 
 
