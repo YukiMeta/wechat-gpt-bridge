@@ -104,6 +104,9 @@ TOOLS = [
            "confirmed_by_owner": {"type": "boolean", "const": True}, "offset": {"type": "integer", "minimum": 0},
            "query": {"type": "string", "minLength": 1, "maxLength": 120}},
           ["vault_id","expected_revision","confirmed_by_owner"], True),
+    _tool("vault_summary_plan", "Plan one daily or weekly incremental review of previously explicitly archived owner sources, UTC inclusive maximum seven days. Owner must approve archive review (standing scheduled approval may apply), then select sources before reading content and confirm exact draft before vault_note_save. Metadata only; no model call, history import, actual summary or notification. Already reviewed unchanged sources and sources of trashed notes are omitted. Use original source IDs and revisions; never claim metadata is verified content.",
+          {"source_from_date_utc": DAY, "source_to_date_utc": DAY, "confirmed_by_owner": {"type": "boolean", "const": True}, "limit": {"type": "integer", "minimum": 1, "maximum": 10}},
+          ["source_from_date_utc", "source_to_date_utc", "confirmed_by_owner"], True),
     _tool("vault_status", "Read active/trash counts and bytes of this owner's archive, not paths or content. Both count toward quota.", {}, [], True),
 ]
 
@@ -739,6 +742,11 @@ def adapter_class(vault):
                             raise BridgeError("account_disabled")
                         result = {"vault_note_save": vault.note_save, "vault_note_search": vault.note_search,
                                   "vault_note_set_state": vault.note_set_state}[name](scope, **args)
+                    elif name == "vault_summary_plan":
+                        if not binding["enabled"] or binding["status"] != "ready":
+                            raise BridgeError("account_disabled")
+                        from vault_summary import summary_plan
+                        result = summary_plan(vault, scope, **args)
                     elif name == "vault_read_text":
                         if not binding["enabled"] or binding["status"] != "ready":
                             raise BridgeError("account_disabled")
