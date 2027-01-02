@@ -61,4 +61,13 @@ class BundleStdioTests(unittest.TestCase):
                         try:proc.wait(timeout=5)
                         except subprocess.TimeoutExpired:proc.kill();proc.wait(timeout=5)
 
+def load_tests(loader, standard_tests, pattern):
+    # The existing pinned-runtime CI job exercises this entrypoint explicitly.
+    # Include the scheduler's actual Store/SDK tests, rather than allowing all
+    # those integration tests to be skipped in the dependency-free PR job.
+    if os.environ.get("BUNDLE_STDIO_TEST") == "1":
+        import test_scheduler_runtime
+        standard_tests.addTests(loader.loadTestsFromModule(test_scheduler_runtime))
+    return standard_tests
+
 if __name__=='__main__':unittest.main()
