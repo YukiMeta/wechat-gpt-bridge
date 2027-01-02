@@ -772,6 +772,8 @@ def main(argv=None):
     parser.add_argument("--upstream-dir", type=Path, required=True)
     parser.add_argument("--vault-dir", type=Path, required=True, help="separate owner-selected private directory")
     parser.add_argument("--enable-vault", action="store_true", required=True, help="explicit opt-in to per-file archive tools")
+    parser.add_argument("--enable-scheduler", action="store_true", help="explicitly opt in to owner-only notifications and reminders")
+    parser.add_argument("--enable-idle-warning", action="store_true", help="opt in to one context refresh reminder near 20 hours")
     parser.add_argument("--config", type=Path, required=True)
     args = parser.parse_args(argv)
     os.umask(0o077)
@@ -790,7 +792,14 @@ def main(argv=None):
     for protected in (state, project, source, args.config.absolute().parent):
         if root == protected or root in protected.parents or protected in root.parents:
             parser.error("vault must be separate from bridge state, configuration and source code")
-    sdk_adapter.SDKAdapter = adapter_class(Vault(root))
+    vault = Vault(root)
+    adapter = adapter_class(vault)
+    if args.enable_idle_warning and not args.enable_scheduler:
+        parser.error("idle warning requires --enable-scheduler")
+    if args.enable_scheduler:
+        from scheduler_runtime import Scheduler, extend_adapter
+        adapter = extend_adapter(adapter, Scheduler(vault, enable_idle_warning=args.enable_idle_warning))
+    sdk_adapter.SDKAdapter = adapter
     return cli.main(["--config", str(args.config), "serve"])
 
 

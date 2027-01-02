@@ -59,6 +59,22 @@ class BundleInstallTests(unittest.TestCase):
         self.assertFalse(plist['RunAtLoad'])
         self.assertEqual(plist['ProgramArguments'][-1],out['tunnel_config'])
 
+    def test_scheduler_opt_in_one_channel_and_flags(self):
+        out=prepare_bundle(**self.args,enable_scheduler=True,enable_idle_warning=True)
+        profile=Path(out["tunnel_config"]).read_text()
+        self.assertEqual(profile.count("channel: main"),1)
+        self.assertIn("--enable-scheduler",profile)
+        self.assertIn("--enable-idle-warning",profile)
+        self.assertEqual(out["expected_tools"],29)
+        self.assertEqual(json.loads(Path(out["bridge_config"]).read_text())["notification_policy"],{"limit":12,"window_seconds":3600})
+        self.assertTrue(prepare_bundle(**self.args,enable_scheduler=True,enable_idle_warning=True,check_only=True)["ready_for_start"])
+        self.assertFalse(prepare_bundle(**self.args,check_only=True)["ready_for_start"])
+
+    def test_idle_warning_requires_explicit_scheduler_opt_in(self):
+        with self.assertRaisesRegex(ValueError,"idle_warning_requires_scheduler"):
+            prepare_bundle(**self.args,enable_idle_warning=True)
+        self.assertFalse(self.args["state_dir"].exists())
+
     def test_existing_state_is_never_reused(self):
         state=self.root/'state';state.mkdir(mode=0o700)
         marker=state/'existing';marker.write_text('preserve')

@@ -13,11 +13,17 @@ from install_bundle import prepare_bundle
 @unittest.skipUnless(os.environ.get('BUNDLE_STDIO_TEST')=='1','requires real OS user socket support')
 class BundleStdioTests(unittest.TestCase):
     def test_generated_command_discovery_and_unbound_status(self):
+        self.run_generated(False)
+
+    def test_generated_command_with_scheduler(self):
+        self.run_generated(True)
+
+    def run_generated(self,enable_scheduler):
         with tempfile.TemporaryDirectory() as t:
             root=Path(t).resolve(); source=os.environ['MACOS_UPSTREAM_SOURCE']
             executable=root/'fixture-tunnel';executable.write_text('#!/bin/sh\nexit 0\n');executable.chmod(0o700)
             key=root/'key';key.write_text('fixture-no-network-not-a-key');key.chmod(0o600)
-            out=prepare_bundle(root/'config',root/'state',root/'vault',root/'bin',root/'services',source,executable,'tunnel_'+'0'*32,key,'Linux')
+            out=prepare_bundle(root/'config',root/'state',root/'vault',root/'bin',root/'services',source,executable,'tunnel_'+'0'*32,key,'Linux',enable_scheduler=enable_scheduler)
             profile=Path(out['tunnel_config']).read_text()
             cmd=shlex.split(json.loads(next(line.split('command: ',1)[1] for line in profile.splitlines() if line.strip().startswith('command:'))))
             with subprocess.Popen(cmd,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,bufsize=0) as proc:
@@ -39,13 +45,29 @@ class BundleStdioTests(unittest.TestCase):
                     d=request(1,'server/discover',{})['result']
                     self.assertIn('events',d['capabilities'])
                     names={tool['name'] for tool in request(2,'tools/list',{})['result']['tools']}
-                    self.assertEqual(len(names),24);self.assertEqual(len(names),out['expected_tools']);self.assertIn('vault_return',names);self.assertIn('vault_preview',names);self.assertIn('vault_trash',names);self.assertIn('vault_restore',names);self.assertIn('vault_video_frame',names);self.assertIn('vault_export',names);self.assertIn('vault_note_save',names);self.assertIn('vault_note_search',names);self.assertIn('vault_note_set_state',names);self.assertIn('vault_read_text',names)
+                    self.assertEqual(len(names),29 if enable_scheduler else 24);self.assertEqual(len(names),out['expected_tools']);self.assertIn('vault_return',names);self.assertIn('vault_preview',names);self.assertIn('vault_trash',names);self.assertIn('vault_restore',names);self.assertIn('vault_video_frame',names);self.assertIn('vault_export',names);self.assertIn('vault_note_save',names);self.assertIn('vault_note_search',names);self.assertIn('vault_note_set_state',names);self.assertIn('vault_read_text',names)
+                    if enable_scheduler:
+                        self.assertTrue({'notify_now','reminder_create','reminder_status','reminder_cancel','reminder_list'} <= names)
+                    else:
+                        self.assertNotIn('notify_now', names)
                     r=request(3,'tools/call',{'name':'get_weixin_status','arguments':{}})['result']['structuredContent']
                     self.assertFalse(r['bound'])
+                    if enable_scheduler:
+                        denied=request(4,'tools/call',{'name':'reminder_list','arguments':{}})['result']
+                        self.assertTrue(denied['isError'])
                 finally:
                     if proc.poll() is None:
                         proc.terminate()
                         try:proc.wait(timeout=5)
                         except subprocess.TimeoutExpired:proc.kill();proc.wait(timeout=5)
+
+def load_tests(loader, standard_tests, pattern):
+    # The existing pinned-runtime CI job exercises this entrypoint explicitly.
+    # Include the scheduler's actual Store/SDK tests, rather than allowing all
+    # those integration tests to be skipped in the dependency-free PR job.
+    if os.environ.get("BUNDLE_STDIO_TEST") == "1":
+        import test_scheduler_runtime
+        standard_tests.addTests(loader.loadTestsFromModule(test_scheduler_runtime))
+    return standard_tests
 
 if __name__=='__main__':unittest.main()

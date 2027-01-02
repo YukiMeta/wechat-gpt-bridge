@@ -17,6 +17,7 @@ import sys
 
 from install_macos import audited_helpers
 from vault_runtime import TOOLS
+from scheduler_runtime import TOOLS as SCHEDULER_TOOLS
 
 NAME = "wechat-gpt-bridge"
 LABEL = "com.wechat-gpt-bridge"
@@ -44,7 +45,10 @@ def _check_fresh_file(path, expected, mode):
 
 def prepare_bundle(config_dir, state_dir, vault_dir, bin_dir, service_dir, source_dir,
                    tunnel_bin, tunnel_id, key_file, host_os, proxy=None,
-                   callback_proxy=None, callback_dns=None, run_at_login=False, check_only=False):
+                   callback_proxy=None, callback_dns=None, run_at_login=False, check_only=False,
+                   enable_scheduler=False, enable_idle_warning=False):
+    if enable_idle_warning and not enable_scheduler:
+        raise ValueError('idle_warning_requires_scheduler')
     if host_os not in ("Linux", "Darwin") or (run_at_login and host_os != "Darwin"):
         raise ValueError("unsupported_host")
     if not re.fullmatch(r"tunnel_[0-9a-f]{32}", tunnel_id):
@@ -92,9 +96,13 @@ def prepare_bundle(config_dir, state_dir, vault_dir, bin_dir, service_dir, sourc
     # Only the service command invokes our combined SDK.
     wrapper_text='#!/bin/sh\ncd '+shlex.quote(str(source))+' || exit 1\nexec '+shlex.quote(str(py))+' -B -m wechat_dot_bridge "$@"\n'
     bridge={"state_dir":str(state),"callback_hosts":[]}
+    if enable_scheduler:
+        # Limit logical proactive submissions in the pinned Store across restarts.
+        # Interactive replies and identical-key lookups are not counted.
+        bridge["notification_policy"]={"limit":12,"window_seconds":3600}
     if callback_proxy: bridge["callback_proxy"]=callback_proxy
     if callback_dns: bridge["callback_dns"]=callback_dns
-    command=shlex.join([str(py),'-B',str(PROJECT/'vault_runtime.py'),'--upstream-dir',str(source),'--config',str(bridge_config),'--vault-dir',str(vault),'--enable-vault'])
+    command=shlex.join([str(py),'-B',str(PROJECT/'vault_runtime.py'),'--upstream-dir',str(source),'--config',str(bridge_config),'--vault-dir',str(vault),'--enable-vault'] + (['--enable-scheduler'] if enable_scheduler else []) + (['--enable-idle-warning'] if enable_idle_warning else []))
     # YAML only has one main channel; key is a local file reference, not its value.
     yaml='config_version: 1\ncontrol_plane:\n  base_url: "https://api.openai.com"\n  tunnel_id: '+json.dumps(tunnel_id)+'\n  api_key: '+json.dumps('file:'+str(key))+'\n'
     if proxy: yaml+='  http_proxy: '+json.dumps(proxy)+'\n'
@@ -105,7 +113,7 @@ def prepare_bundle(config_dir, state_dir, vault_dir, bin_dir, service_dir, sourc
         service_text='[Unit]\nDescription=Private WeChat GPT Bridge and Vault\nAfter=network-online.target\nWants=network-online.target\n[Service]\nType=simple\nExecStart="'+str(tunnel)+'" run --profile-file "'+str(profile)+'"\nWorkingDirectory="'+str(source)+'"\nUMask=0077\nRestart=on-failure\nRestartSec=10\nKillMode=control-group\nTimeoutStopSec=45\nNoNewPrivileges=true\nPrivateTmp=true\nStandardOutput=null\nStandardError=null\n[Install]\nWantedBy=default.target\n'
     specs = ((wrapper,wrapper_text,0o755),(bridge_config,json.dumps(bridge,indent=2)+'\n',0o600),
              (profile,yaml,0o600),(service,service_text,0o600))
-    expected_tools = UPSTREAM_TOOL_COUNT + len(TOOLS)
+    expected_tools = UPSTREAM_TOOL_COUNT + len(TOOLS) + (len(SCHEDULER_TOOLS) if enable_scheduler else 0)
     if check_only:
         # Pre-start only: no database, account, runtime process, or live service inspection.
         # No directory or file creation, key contents, paths, IDs or QR in report.
@@ -146,6 +154,8 @@ def main():
     p.add_argument('--run-at-login',action='store_true')
     p.add_argument('--check-only',action='store_true',help='validate a fresh generated bundle using the same arguments; never start or repair')
     p.add_argument('--enable-vault',action='store_true',required=True,help='explicit opt-in to archive tools; each save still requires consent')
+    p.add_argument('--enable-scheduler',action='store_true',help='owner opt-in for proactive notification and one-shot reminder tools')
+    p.add_argument('--enable-idle-warning',action='store_true',help='owner opt-in for one 20-hour context renewal reminder')
     args=vars(p.parse_args());args.pop('enable_vault');os.umask(0o077)
     try:
         result=prepare_bundle(**args,host_os=host)
