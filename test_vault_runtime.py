@@ -101,7 +101,7 @@ class VaultTests(unittest.TestCase):
         self.assertTrue(plan["more"])
         self.assertNotIn(foreign["vault_id"], str(plan))
         self.assertEqual(self.call("vault_summary_plan", **args)["structuredContent"], plan)
-        self.assertTrue(self.call("vault_summary_plan", **{**args, "confirmed_by_owner": False})["isError"])
+        self.assertIn("error", self.request("tools/call", {"name": "vault_summary_plan", "arguments": {**args, "confirmed_by_owner": False}}))
         note = self.call("vault_note_save", note_id=plan["suggested_note_id"], expected_revision=0,
                          title="Review draft", text="Owner approved fixture only", sources=plan["sources"],
                          confirmed_by_owner=True)
