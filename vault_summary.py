@@ -65,7 +65,7 @@ def summary_plan(vault, scope, source_from_date, source_to_date,
                 continue
             if row["id"] in discarded or (row["id"], row["revision"], row["digest"]) in covered:
                 continue
-            batch.append(vault.metadata(row))
+            batch.append(vault.metadata(row, zone if time_zone != 'UTC' else None))
             if len(batch) > limit:
                 break
         candidates = batch[:limit]
