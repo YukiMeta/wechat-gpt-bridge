@@ -36,7 +36,7 @@ class BundleInstallTests(unittest.TestCase):
         self.assertIn('--enable-vault',command)
         self.assertEqual(command[command.index('--vault-dir')+1],str(self.root/'vault'))
         self.assertEqual(command[command.index('--config')+1],str(self.root/'config/bridge.json'))
-        self.assertEqual(out['expected_tools'],24)
+        self.assertEqual(out['expected_tools'],25)
         self.assertFalse(out['started']);self.assertFalse(out['bound'])
         self.assertEqual(json.loads(Path(out['bridge_config']).read_text())['callback_hosts'],[])
         for filename in ['bridge_config','tunnel_config','service']:

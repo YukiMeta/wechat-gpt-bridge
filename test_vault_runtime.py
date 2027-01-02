@@ -68,7 +68,8 @@ class VaultTests(unittest.TestCase):
 
     def test_one_connector_advertises_original_tools_and_events(self):
         tools = {t["name"] for t in self.request("tools/list")["result"]["tools"]}
-        self.assertEqual(len(tools), 24)
+        self.assertEqual(len(tools), 25)
+        self.assertIn('vault_summary_plan', tools)
         self.assertIn("vault_read_text", tools)
         self.assertIn("vault_note_set_state", tools)
         self.assertIn("vault_note_save", tools)
@@ -82,6 +83,66 @@ class VaultTests(unittest.TestCase):
         self.assertIn("vault_search", tools)
         self.assertIn("events", self.request("server/discover")["result"]["capabilities"])
         self.assertTrue(self.call("get_weixin_status")["structuredContent"]["bound"])
+
+    def test_incremental_summary_plan_retries_scope_and_trash(self):
+        _, _, saved = self.save()
+        scope = self.vault.scope(self.store._binding())
+        day = saved["date_utc"]
+        second = self.vault.save(scope, "second", self.clock + 1, "report.txt", "file", b"sample report", [])
+        other = self.vault.scope({"id": "other", "owner": "other"})
+        foreign = self.vault.save(other, "foreign", self.clock, "private.txt", "file", b"foreign fixture", [])
+        args = dict(source_from_date=day, source_to_date=day, confirmed_by_owner=True,
+                    limit=1)
+        first = self.call("vault_summary_plan", **args)
+        self.assertFalse(first["isError"], first)
+        plan = first["structuredContent"]
+        self.assertEqual(plan["status"], "review_needed")
+        self.assertEqual(plan["candidates"][0]["vault_id"], saved["vault_id"])
+        self.assertTrue(plan["more"])
+        self.assertFalse(plan["scope_supports_standing_review"])
+        self.assertNotIn(foreign["vault_id"], str(plan))
+        selected = self.call("vault_summary_plan", **{**args, "source_ids": [second["vault_id"]], "time_zone": "UTC"})["structuredContent"]
+        self.assertEqual(selected["sources"], [{"vault_id": second["vault_id"], "expected_revision": 1}])
+        tagged = self.call("vault_summary_plan", **{**args, "tag": "家居"})["structuredContent"]
+        self.assertEqual(tagged["sources"], plan["sources"])
+        self.assertFalse(tagged["more"])
+        self.assertEqual(self.call("vault_summary_plan", **args)["structuredContent"], plan)
+        self.assertIn("error", self.request("tools/call", {"name": "vault_summary_plan", "arguments": {**args, "confirmed_by_owner": False}}))
+        note = self.call("vault_note_save", note_id=plan["suggested_note_id"], expected_revision=0,
+                         title="Review draft", text="Owner approved fixture only", sources=plan["sources"],
+                         confirmed_by_owner=True)
+        self.assertFalse(note["isError"], note)
+        reopened = Vault(self.root / "vault")
+        self.adapter = adapter_class(reopened)(self.bridge)
+        next_plan = self.call("vault_summary_plan", **args)["structuredContent"]
+        self.assertEqual(next_plan["candidates"][0]["vault_id"], second["vault_id"])
+        trashed = self.call("vault_note_set_state", note_id=plan["suggested_note_id"],
+                            expected_revision=1, state="trash", confirmed_by_owner=True)
+        self.assertFalse(trashed["isError"], trashed)
+        self.assertEqual(self.call("vault_summary_plan", **args)["structuredContent"], next_plan)
+        self.assertTrue(self.call("vault_summary_plan", **{**args,"source_from_date":"2000-01-01"})["isError"])
+        restored_note = self.call("vault_note_set_state", note_id=plan["suggested_note_id"], expected_revision=2, state="active", confirmed_by_owner=True)
+        self.assertFalse(restored_note["isError"], restored_note)
+        self.assertFalse(self.call("vault_trash", vault_id=saved["vault_id"], expected_revision=1, confirmed_by_owner=True)["isError"])
+        self.assertFalse(self.call("vault_restore", vault_id=saved["vault_id"], expected_revision=2, confirmed_by_owner=True)["isError"])
+        changed = self.call("vault_summary_plan", **args)["structuredContent"]
+        self.assertEqual(changed["sources"], [{"vault_id": saved["vault_id"], "expected_revision": 3}])
+        self.assertNotEqual(changed["suggested_note_id"], plan["suggested_note_id"])
+        # In integrated release exercise actual purge; older summary-only branch
+        # tests compatibility with the exact marker schema.
+        tools = {t["name"] for t in self.request("tools/list")["result"]["tools"]}
+        if "vault_purge" in tools:
+            self.assertFalse(self.call("vault_note_set_state", note_id=plan["suggested_note_id"], expected_revision=3, state="trash", confirmed_by_owner=True)["isError"])
+            purged = self.call("vault_purge", record_type="note", record_id=plan["suggested_note_id"], expected_revision=4, confirmed_by_owner=True)
+            self.assertFalse(purged["isError"], purged)
+        else:
+            with reopened.db() as db:
+                db.execute("CREATE TABLE IF NOT EXISTS summary_suppressed_sources(owner_scope TEXT NOT NULL, vault_id TEXT NOT NULL, PRIMARY KEY(owner_scope,vault_id))")
+                db.execute("INSERT INTO summary_suppressed_sources VALUES (?,?)", (scope,saved["vault_id"]))
+        self.assertEqual(self.call("vault_summary_plan", **args)["structuredContent"]["sources"], next_plan["sources"])
+        scoped = self.call("vault_summary_plan", **{**args, "tag": "家居"})["structuredContent"]
+        self.assertTrue(scoped["scope_supports_standing_review"])
+        self.assertEqual(scoped["status"], "nothing_new")
 
     def test_no_archive_until_explicit_save(self):
         self.inbound()
