@@ -42,6 +42,10 @@ def summary_plan(vault, scope, source_from_date, source_to_date,
         db.execute("BEGIN")
         covered = set()
         discarded = set()
+        # Optional during staggered upgrades: purge extension stores opaque source IDs only.
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='summary_suppressed_sources'").fetchone():
+            discarded.update(row["vault_id"] for row in db.execute(
+                "SELECT vault_id FROM summary_suppressed_sources WHERE owner_scope=?", (scope,)))
         for row in db.execute("SELECT source_refs, trashed FROM notes WHERE owner_scope=?", (scope,)):
             for ref in json.loads(row["source_refs"]):
                 if row["trashed"]:
