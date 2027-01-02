@@ -96,6 +96,10 @@ def prepare_bundle(config_dir, state_dir, vault_dir, bin_dir, service_dir, sourc
     # Only the service command invokes our combined SDK.
     wrapper_text='#!/bin/sh\ncd '+shlex.quote(str(source))+' || exit 1\nexec '+shlex.quote(str(py))+' -B -m wechat_dot_bridge "$@"\n'
     bridge={"state_dir":str(state),"callback_hosts":[]}
+    if enable_scheduler:
+        # Limit logical proactive submissions in the pinned Store across restarts.
+        # Interactive replies and identical-key lookups are not counted.
+        bridge["notification_policy"]={"limit":12,"window_seconds":3600}
     if callback_proxy: bridge["callback_proxy"]=callback_proxy
     if callback_dns: bridge["callback_dns"]=callback_dns
     command=shlex.join([str(py),'-B',str(PROJECT/'vault_runtime.py'),'--upstream-dir',str(source),'--config',str(bridge_config),'--vault-dir',str(vault),'--enable-vault'] + (['--enable-scheduler'] if enable_scheduler else []) + (['--enable-idle-warning'] if enable_idle_warning else []))
