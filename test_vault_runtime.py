@@ -99,6 +99,7 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(plan["status"], "review_needed")
         self.assertEqual(plan["candidates"][0]["vault_id"], saved["vault_id"])
         self.assertTrue(plan["more"])
+        self.assertFalse(plan["scope_supports_standing_review"])
         self.assertNotIn(foreign["vault_id"], str(plan))
         selected = self.call("vault_summary_plan", **{**args, "source_ids": [second["vault_id"]], "time_zone": "UTC"})["structuredContent"]
         self.assertEqual(selected["sources"], [{"vault_id": second["vault_id"], "expected_revision": 1}])
@@ -127,11 +128,21 @@ class VaultTests(unittest.TestCase):
         changed = self.call("vault_summary_plan", **args)["structuredContent"]
         self.assertEqual(changed["sources"], [{"vault_id": saved["vault_id"], "expected_revision": 3}])
         self.assertNotEqual(changed["suggested_note_id"], plan["suggested_note_id"])
-        # Match purge extension schema; no note text needed for suppression.
-        with reopened.db() as db:
-            db.execute("CREATE TABLE IF NOT EXISTS summary_suppressed_sources(owner_scope TEXT NOT NULL, vault_id TEXT NOT NULL, PRIMARY KEY(owner_scope,vault_id))")
-            db.execute("INSERT INTO summary_suppressed_sources VALUES (?,?)", (scope,saved["vault_id"]))
+        # In integrated release exercise actual purge; older summary-only branch
+        # tests compatibility with the exact marker schema.
+        tools = {t["name"] for t in self.request("tools/list")["result"]["tools"]}
+        if "vault_purge" in tools:
+            self.assertFalse(self.call("vault_note_set_state", note_id=plan["suggested_note_id"], expected_revision=3, state="trash", confirmed_by_owner=True)["isError"])
+            purged = self.call("vault_purge", record_type="note", record_id=plan["suggested_note_id"], expected_revision=4, confirmed_by_owner=True)
+            self.assertFalse(purged["isError"], purged)
+        else:
+            with reopened.db() as db:
+                db.execute("CREATE TABLE IF NOT EXISTS summary_suppressed_sources(owner_scope TEXT NOT NULL, vault_id TEXT NOT NULL, PRIMARY KEY(owner_scope,vault_id))")
+                db.execute("INSERT INTO summary_suppressed_sources VALUES (?,?)", (scope,saved["vault_id"]))
         self.assertEqual(self.call("vault_summary_plan", **args)["structuredContent"]["sources"], next_plan["sources"])
+        scoped = self.call("vault_summary_plan", **{**args, "tag": "家居"})["structuredContent"]
+        self.assertTrue(scoped["scope_supports_standing_review"])
+        self.assertEqual(scoped["status"], "nothing_new")
 
     def test_no_archive_until_explicit_save(self):
         self.inbound()
