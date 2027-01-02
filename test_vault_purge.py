@@ -52,6 +52,16 @@ class PurgeTests(unittest.TestCase):
         self.assertFalse(self.call("vault_purge",record_type="note",record_id="notetest",expected_revision=2,confirmed_by_owner=True)["isError"])
         self.assertTrue(self.call("vault_note_save",**note)["isError"])
         self.assertEqual(self.call("vault_status")["structuredContent"]["files"],1)
+        self.vault=Vault(self.root/"vault")
+        self.adapter=adapter_class(self.vault)(self.bridge)
+        with self.vault.db() as db:
+            scope=self.vault.scope(self.store.get_binding())
+            self.assertEqual(tuple(db.execute("SELECT owner_scope,vault_id FROM summary_suppressed_sources").fetchone()),
+                             (scope,saved["vault_id"]))
+        self.assertFalse(self.call("vault_trash",vault_id=saved["vault_id"],expected_revision=1,confirmed_by_owner=True)["isError"])
+        self.assertFalse(self.call("vault_purge",record_type="file",record_id=saved["vault_id"],expected_revision=2,confirmed_by_owner=True)["isError"])
+        with self.vault.db() as db:
+            self.assertIsNone(db.execute("SELECT 1 FROM summary_suppressed_sources").fetchone())
 
     def test_disabled_binding_disallows_search_and_purge(self):
         _,_,saved=self.save()
