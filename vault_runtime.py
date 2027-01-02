@@ -206,6 +206,11 @@ class Vault:
                 owner_scope TEXT NOT NULL, record_type TEXT NOT NULL,
                 id TEXT NOT NULL, revision INTEGER NOT NULL,
                 PRIMARY KEY(owner_scope,record_type,id))""")
+            # Scheduled summary discovery must not resurrect a purged note.
+            # Retain only opaque references; explicit manual retrieval remains allowed.
+            db.execute("""CREATE TABLE IF NOT EXISTS summary_suppressed_sources (
+                owner_scope TEXT NOT NULL, vault_id TEXT NOT NULL,
+                PRIMARY KEY(owner_scope,vault_id))""")
 
     @contextmanager
     def db(self):
@@ -467,6 +472,14 @@ class Vault:
                             os.fsync(fd)
                         finally:
                             os.close(fd)
+            if record_type == "note":
+                for source in json.loads(row["source_refs"]):
+                    db.execute("""INSERT OR IGNORE INTO summary_suppressed_sources(owner_scope,vault_id)
+                                  SELECT owner_scope,id FROM items WHERE owner_scope=? AND id=?""",
+                               (scope,source["vault_id"]))
+            else:
+                db.execute("DELETE FROM summary_suppressed_sources WHERE owner_scope=? AND vault_id=?",
+                           (scope,record_id))
             db.execute("DELETE FROM "+table+" WHERE owner_scope=? AND id=?", (scope,record_id))
             db.execute("INSERT INTO purged(owner_scope,record_type,id,revision) VALUES (?,?,?,?)",
                        (scope,record_type,record_id,expected_revision))
