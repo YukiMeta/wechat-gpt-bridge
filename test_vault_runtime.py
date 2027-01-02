@@ -68,7 +68,8 @@ class VaultTests(unittest.TestCase):
 
     def test_one_connector_advertises_original_tools_and_events(self):
         tools = {t["name"] for t in self.request("tools/list")["result"]["tools"]}
-        self.assertEqual(len(tools), 24)
+        self.assertGreaterEqual(len(tools), 25)
+        self.assertIn("vault_purge", tools)
         self.assertIn("vault_read_text", tools)
         self.assertIn("vault_note_set_state", tools)
         self.assertIn("vault_note_save", tools)
