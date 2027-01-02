@@ -118,3 +118,51 @@ class SchedulerTests(unittest.TestCase):
         self.inbound("2")
         self.now+=24*3600
         self.s.idle_warning(self.bridge);self.assertEqual(self.count(),1)
+
+    def test_uncertain_is_not_resent_even_after_restart(self):
+        self.inbound();args=dict(key="uncertain",text="fixture",expires_at=self.now+600,confirmed_by_owner=True)
+        initial=self.call("notify_now",**args)
+        claimed=self.store.claim_send()
+        self.assertIsNone(claimed["message_id"])
+        self.assertEqual(claimed["peer"],"fixture-owner")
+        self.store.finish_send(None,"uncertain","network_timeout",reply_id=claimed["reply_id"])
+        self.store.close();self.open()
+        again=self.call("notify_now",**args)
+        self.assertEqual(again["notification_id"],initial["notification_id"])
+        self.assertEqual(again["delivery"]["status"],"uncertain")
+        self.assertIsNone(self.store.claim_send())
+        self.assertEqual(self.count(),1)
+
+    def test_other_binding_cannot_list_or_send_former_owners_reminders(self):
+        self.inbound();self.create("old-owner")
+        self.now+=60
+        other=Store(self.root/"other-bridge",clock=lambda:self.now)
+        try:
+            other.import_binding(dict(id="fixture-other",owner="fixture-other-owner",token="fixture-only",base_url="https://ilinkai.weixin.qq.com"))
+            other.set_enabled(True)
+            other.ingest("fixture-other",[dict(source_id="1",peer="fixture-other-owner",text=".",created_at=self.now,context_token="fixture-only")],"1")
+            bridge=MCPServer(other,Events(other))
+            self.s.tick(bridge)
+            self.assertEqual(other.db.execute("SELECT count(*) FROM notifications").fetchone()[0],0)
+            listed=self.s.call(bridge,"reminder_list",{})["structuredContent"]
+            self.assertEqual(listed["reminders"],[])
+            checked=self.s.call(bridge,"reminder_status",{"key":"old-owner"})["structuredContent"]
+            self.assertEqual(checked["error"],"unknown_reminder")
+        finally:
+            other.close()
+
+    def test_status_does_not_expose_body_identity_or_context(self):
+        self.inbound()
+        self.create()
+        status=self.call("reminder_status",key="one")
+        listing=self.call("reminder_list")
+        serialized=str(status)+str(listing)
+        for confidential in ("fixture reminder","fixture-account","fixture-owner","fixture-context",str(self.root)):
+            self.assertNotIn(confidential,serialized)
+
+    def test_idle_warning_not_enabled_by_default(self):
+        self.inbound()
+        self.now+=20*3600
+        default=Scheduler(self.vault,clock=lambda:self.now)
+        default.idle_warning(self.bridge)
+        self.assertEqual(self.count(),0)
