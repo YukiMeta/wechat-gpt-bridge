@@ -29,7 +29,7 @@
 
 归档目录必须由本人选择，和桥接状态目录分离、不包含或被包含于桥接状态目录，且不能是仓库目录。`--enable-vault` 是本机操作者显式开启该能力；每个归档仍需用户指定。新入口启动时要求固定 Git revision、无源代码修改，保留原有 Store、Events、微信 workers 和 SDK 安全约束。`vault_runtime.py` 不自行绑定、创建 Tunnel 或注册插件。
 
-按 [DOT_AUTO_SETUP.md](DOT_AUTO_SETUP.md) 添加一个私有 MCP，验证同一 `tools/list` 出现 11 项通信工具 + 13 项 Vault 工具，同时可发现 Events。不要按四类功能安装四个插件。用户不需要给 Dot 任意 Shell 或全盘权限。
+按 [DOT_AUTO_SETUP.md](DOT_AUTO_SETUP.md) 添加一个私有 MCP，验证同一 `tools/list` 出现 11 项通信工具 + 14 项 Vault 工具，同时可发现 Events。不要按四类功能安装四个插件。用户不需要给 Dot 任意 Shell 或全盘权限。
 
 ## 验收（目前为自动化夹具）
 
