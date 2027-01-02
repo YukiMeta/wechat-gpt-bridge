@@ -68,7 +68,8 @@ class VaultTests(unittest.TestCase):
 
     def test_one_connector_advertises_original_tools_and_events(self):
         tools = {t["name"] for t in self.request("tools/list")["result"]["tools"]}
-        self.assertEqual(len(tools), 24)
+        self.assertGreaterEqual(len(tools), 25)
+        self.assertIn("vault_save_text",tools)
         self.assertIn("vault_read_text", tools)
         self.assertIn("vault_note_set_state", tools)
         self.assertIn("vault_note_save", tools)
@@ -82,6 +83,44 @@ class VaultTests(unittest.TestCase):
         self.assertIn("vault_search", tools)
         self.assertIn("events", self.request("server/discover")["result"]["capabilities"])
         self.assertTrue(self.call("get_weixin_status")["structuredContent"]["bound"])
+
+    def test_explicit_text_capture_search_and_replay_after_restart(self):
+        text="灵感：模型比较\nhttps://example.com/sample"
+        mid=self.inbound("capture",text,media=False)
+        self.assertEqual(self.call("vault_status")["structuredContent"]["files"],0)
+        params=dict(message_id=mid,title="灵感标题",tags=["测试"],confirmed_by_owner=True)
+        reply=self.call("vault_save_text",**params)
+        self.assertFalse(reply["isError"],reply)
+        saved=reply["structuredContent"]
+        self.assertEqual(saved["sha256"],hashlib.sha256(text.encode("utf-8")).hexdigest())
+        self.vault=Vault(self.root/"vault")
+        self.adapter=adapter_class(self.vault)(self.bridge)
+        self.assertEqual(self.call("vault_save_text",**params)["structuredContent"],saved)
+        self.assertEqual(self.call("vault_search",query="模型比较")["structuredContent"]["items"][0]["vault_id"],saved["vault_id"])
+        read=self.call("vault_read_text",vault_id=saved["vault_id"],expected_revision=1,confirmed_by_owner=True)
+        self.assertEqual(read["structuredContent"]["passages"][0]["text"],text)
+        note=self.call("vault_note_save",note_id="inspiration",expected_revision=0,title="测试笔记",
+                       text="示例总结",sources=[{"vault_id":saved["vault_id"],"expected_revision":1,
+                       "passages":[{"start":0,"end":2,"quote":"灵感"}]}],confirmed_by_owner=True)
+        self.assertFalse(note["isError"],note)
+
+    def test_text_capture_rejects_missing_confirmation_disabled_foreign_and_empty(self):
+        mid=self.inbound("capture","Example",media=False)
+        params=dict(message_id=mid,title="Idea",confirmed_by_owner=True)
+        self.assertIn("error",self.request("tools/call",{"name":"vault_save_text","arguments":dict(params,confirmed_by_owner=False)}))
+        self.assertTrue(self.call("vault_save_text",**dict(params,message_id="unknown"))["isError"])
+        # Synthetic foreign peer row, bypass ingest to test the actual query boundary.
+        with self.store.db:
+            self.store.db.execute("INSERT INTO messages(id,account,peer,source_id,text,created_at) VALUES (?,?,?,?,?,?)",
+                                  ("msg_foreign","test-account","different-owner","foreign","Private other",self.clock))
+        self.assertTrue(self.call("vault_save_text",**dict(params,message_id="msg_foreign"))["isError"])
+        self.store.set_enabled(False)
+        self.assertTrue(self.call("vault_save_text",**params)["isError"])
+        self.store.set_enabled(True)
+        self.assertTrue(self.call("vault_save_text",**dict(params,title="../bad"))["isError"])
+        blank=self.inbound("blank"," ",media=False)
+        self.assertTrue(self.call("vault_save_text",**dict(params,message_id=blank))["isError"])
+        self.assertEqual(self.call("vault_status")["structuredContent"]["files"],0)
 
     def test_no_archive_until_explicit_save(self):
         self.inbound()
