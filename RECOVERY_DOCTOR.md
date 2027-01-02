@@ -35,4 +35,4 @@ python3 recovery_doctor.py --last-owner-message-at VERIFIED_UNIX_SECONDS < YOUR_
 
 20 小时起标记 `renewal_due`，24 小时起标记 `possibly_expired`，无数据或时间异常返回 unknown。它不假定成功续期，也不把已完成旧 message_id 当通知接口。真正预警需调用另行授权的通知机制并确认；该脚本绝不发送任何内容。参考固定上游 [通知文档](https://github.com/cd233ljx/wechat-dot-bridge/blob/3a7595d17dae95afadbda5cbc22573fff96727a9/docs/NOTIFICATIONS.md)。
 
-12 项合成回归测试覆盖状态缺失、重复订阅、续约、历史失败、未知发送、隐私脱敏及空闲阈值。无真实账号操作；不代表新用户扫码、重启与手机收件已验收。
+14 项合成回归测试及 1 项真实固定版 Store/MCP 合成重启与重复消息、未知送达保护测试覆盖状态缺失、重复订阅、续约、历史失败、未知发送、隐私脱敏及空闲阈值。无真实账号操作；不代表新用户扫码、重启与手机收件已验收。
