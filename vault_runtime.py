@@ -781,7 +781,9 @@ def main(argv=None):
             or git_output(source, "status", "--porcelain", "--untracked-files=all")):
         parser.error("requires a clean, pinned upstream checkout")
     sys.path.insert(0, str(source))
-    from wechat_dot_bridge import sdk_adapter, cli
+    from wechat_dot_bridge import sdk_adapter, cli, typing as bridge_typing
+    from typing_recovery import patch_typing_indicator_recovery
+    patch_typing_indicator_recovery(bridge_typing)
     # Set only within this opt-in process; do not modify upstream source or the live service.
     config = json.loads(args.config.read_text())
     state = Path(config["state_dir"]).expanduser().absolute()
