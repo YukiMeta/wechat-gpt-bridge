@@ -4,6 +4,7 @@ on:
     paths:
       - 'vault_runtime.py'
       - 'vault_media.py'
+      - 'vault_summary.py'
       - 'test_vault_runtime.py'
       - 'install_bundle.py'
       - 'test_install_bundle.py'
