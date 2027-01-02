@@ -4,6 +4,7 @@ Input is kept in memory. Never prints IDs, paths, text, error details or credent
 This is not a transport, a watchdog, an event consumer or a notification sender.
 """
 import argparse
+from datetime import datetime
 import json
 import math
 import sys
@@ -29,7 +30,7 @@ def plan(status, *, now=None, last_owner_message_at=None):
         steps.append("verify_binding_with_owner")
     if status.get("enabled") is not True or d.get("channel_ready") is not True:
         steps.append("check_existing_host_channel_do_not_start_second")
-    if n != 1 or d.get("subscription_active") is not True:
+    if n != 1 or count(e.get("active_subscriptions")) != n or d.get("subscription_active") is not True:
         steps.append("inspect_existing_subscription_do_not_duplicate")
     subs = e.get("subscriptions")
     if n == 1 and isinstance(subs, list):
@@ -38,12 +39,19 @@ def plan(status, *, now=None, last_owner_message_at=None):
             steps.append("verify_subscription_expiry_not_assume_permanent")
         elif live[0]["refreshBefore"] is not None:
             deadline = live[0]["refreshBefore"]
-            if isinstance(deadline, (int, float)) and not isinstance(deadline, bool):
-                # Both unix seconds and epoch milliseconds occur in platform representations.
-                deadline = deadline / 1000 if deadline > 100_000_000_000 else deadline
-                if deadline <= now + 3600:
+            try:
+                # Pinned upstream Events.status uses ISO 8601 UTC, not epoch.
+                if not isinstance(deadline, str):
+                    raise ValueError()
+                moment = datetime.fromisoformat(deadline.replace("Z", "+00:00"))
+                if moment.tzinfo is None:
+                    raise ValueError()
+                expires = moment.timestamp()
+                if not math.isfinite(expires) or expires <= 0:
+                    raise ValueError()
+                if expires <= now + 3600:
                     steps.append("renew_same_subscription_if_supported")
-            else:
+            except (ValueError, OverflowError, OSError):
                 steps.append("verify_subscription_expiry_not_assume_permanent")
     elif n == 1:
         steps.append("verify_subscription_expiry_not_assume_permanent")
