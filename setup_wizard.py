@@ -2,6 +2,8 @@
 """Guided fresh install. Never starts a service, reads a secret, or binds WeChat."""
 import argparse
 import json
+import platform
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -46,7 +48,28 @@ def invoke(argv, capture=False):
                           check=False, capture_output=capture, text=True)
 
 
-def wizard(ask=input, say=print, run=invoke, preflight=host_preflight):
+def proxy_value(value):
+    if not re.fullmatch(r"http://127\.0\.0\.1:[0-9]{1,5}", value) or not 1 <= int(value.rsplit(":", 1)[1]) <= 65535:
+        raise argparse.ArgumentTypeError("loopback HTTP proxy required: http://127.0.0.1:PORT")
+    return value
+
+
+def wizard(ask=input, say=print, run=invoke, preflight=host_preflight,
+           proxy=None, callback_proxy=None, callback_dns=None, run_at_login=False,
+           host=None):
+    host = platform.system() if host is None else host
+    try:
+        for value in (proxy, callback_proxy):
+            if value is not None:
+                proxy_value(value)
+        if callback_dns not in (None, "system", "google"):
+            raise ValueError("invalid callback DNS")
+    except (ValueError, argparse.ArgumentTypeError):
+        say("代理或 DNS 设置无效；未创建配置。")
+        return 2
+    if run_at_login and host != "Darwin":
+        say("登录后运行选项仅用于 macOS，Linux 请先阅读 BUNDLE_INSTALL.md 的用户服务常驻要求。")
+        return 2
     say("微信直连自己的 Dot • 新装向导。已有桥接不要用此向导升级。")
     say("先打开 ACCEPTANCE.md：确认自己有 Dot、自定义 MCP、专用 Tunnel 和 Events 权限。")
     if not ask_yes("这些已经在自己的工作区确认，并批准使用一台常驻宿主？", ask):
@@ -58,7 +81,7 @@ def wizard(ask=input, say=print, run=invoke, preflight=host_preflight):
         return 2
     prepared = run(["prepare_runtime.py", "--fetch", "--test"])
     if prepared.returncode != 0:
-        say("运行时准备失败；新桥未启动。先修复此步骤再继续。")
+        say("运行时准备失败；新桥未启动。保留原目录，如已有干净固定版本可再次执行同一向导复用；如版本不符或有修改，不要删除/重置，请从新的独立项目目录重新准备，或先查 RUNTIME.md。")
         return 2
     say("在官方界面创建本人专用 Tunnel，并核验官方 tunnel-client 的 SHA256。")
     say("通过上游 save_runtime_key.py 安全录入运行密钥文件，切勿输入密钥正文。")
@@ -67,7 +90,6 @@ def wizard(ask=input, say=print, run=invoke, preflight=host_preflight):
     home = Path.home()
     binary = ask_path("官方 tunnel-client 文件路径", home / ".local/opt/openai-tunnel-client/tunnel-client", ask)
     tunnel = ask("本人 Tunnel ID（以 tunnel_ 开头，不是 API Key）: ").strip()
-    import re
     if not re.fullmatch(r"tunnel_[0-9a-f]{32}", tunnel):
         say("Tunnel ID 格式错误；未创建配置。")
         return 2
@@ -84,11 +106,22 @@ def wizard(ask=input, say=print, run=invoke, preflight=host_preflight):
     except (OSError, ValueError):
         say("密钥文件不存在或权限不安全；未创建配置。")
         return 2
+    if host == "Darwin":
+        say("macOS LaunchAgent 只在本人登录之后运行；不是无人登录的开机自启服务。")
+        if run_at_login and not ask_yes("确认生成登录后自动启动的新 LaunchAgent（不加载、不立即启动）？", ask):
+            return 2
+    elif host == "Linux":
+        say("Linux 用户服务在注销后是否常驻须另行实测；本向导不启用 linger 或修改系统设置。")
     say("将生成新实例的配置、唯一 MCP 通道和用户服务；保留已有文件，不自动启动。")
     if not ask_yes("确认创建独立私有归档和配置？", ask):
         return 2
     args = ["install_bundle.py", "--tunnel-bin", binary, "--tunnel-id", tunnel,
             "--key-file", key, "--vault-dir", archive, "--enable-vault"]
+    for flag, value in (("--proxy", proxy), ("--callback-proxy", callback_proxy), ("--callback-dns", callback_dns)):
+        if value is not None:
+            args.extend([flag, value])
+    if run_at_login:
+        args.append("--run-at-login")
     result = run(args, capture=True)
     if result.returncode != 0:
         say("新装失败（未启动服务）。检查 BUNDLE_INSTALL.md 中路径、权限、旧状态。不要删除或覆盖生产数据。")
@@ -98,7 +131,7 @@ def wizard(ask=input, say=print, run=invoke, preflight=host_preflight):
         report = json.loads(result.stdout)
     except (ValueError, TypeError):
         report = {}
-    if result.returncode != 0 or report.get("ready_for_start") is not True or report.get("mcp_channels") != 1 or not isinstance(report.get("expected_tools"), int):
+    if result.returncode != 0 or not isinstance(report, dict) or report.get("ready_for_start") is not True or type(report.get("mcp_channels")) is not int or report["mcp_channels"] != 1 or type(report.get("expected_tools")) is not int or report["expected_tools"] <= 0:
         say("启动前校验未通过；保留文件待排查，不启动、不重复安装。")
         return 2
     say("通过：生成一个 MCP 通道、启动前检查通过。工具数：" + str(report["expected_tools"]))
@@ -111,6 +144,10 @@ def wizard(ask=input, say=print, run=invoke, preflight=host_preflight):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--doctor", action="store_true", help="read-only host check and remediation")
+    parser.add_argument("--proxy", type=proxy_value, help="optional local HTTP proxy for Tunnel only")
+    parser.add_argument("--callback-proxy", type=proxy_value, help="optional local HTTP proxy for MCP callback")
+    parser.add_argument("--callback-dns", choices=["system", "google"], help="optional callback DNS policy")
+    parser.add_argument("--run-at-login", action="store_true", help="macOS only, explicit additional consent")
     opts = parser.parse_args()
     if opts.doctor:
         return 0 if doctor() else 2
@@ -118,7 +155,8 @@ def main():
         print("Interactive terminal required; see BUNDLE_INSTALL.md for agent-driven setup.", file=sys.stderr)
         return 2
     try:
-        return wizard()
+        return wizard(proxy=opts.proxy, callback_proxy=opts.callback_proxy,
+                      callback_dns=opts.callback_dns, run_at_login=opts.run_at_login)
     except (EOFError, KeyboardInterrupt):
         print("已停止；未自动启动服务。", file=sys.stderr)
         return 2
