@@ -1,12 +1,14 @@
 # 一次添加：一个私有 MCP，扫码连接自己的 Dot（实验版）
 
-这条是新的**整包**安装路线。它仍采用真实固定 MIT 微信运行时，并在同一个 MCP 里提供 Vault 的 13 个工具；不依赖作者的 Mac、Tunnel 或微信账号。当前安装器只能生成新的独立配置和系统服务，还没有验证新用户实际扫码、手机收发或宿主重启。开通账号和扫码必须由本人操作。先读 [RUNTIME.md](RUNTIME.md) 与 [VAULT_SETUP.md](VAULT_SETUP.md)。
+这条是新的**整包**安装路线。它仍采用真实固定 MIT 微信运行时，并在同一个 MCP 里提供 Vault 的 16 个工具（默认27个，开启定时模块32个）；不依赖作者的 Mac、Tunnel 或微信账号。当前安装器只能生成新的独立配置和系统服务，还没有验证新用户实际扫码、手机收发或宿主重启。开通账号和扫码必须由本人操作。先读 [RUNTIME.md](RUNTIME.md) 与 [VAULT_SETUP.md](VAULT_SETUP.md)。
 
 ## 0. 先检查本人账号的权限（避免白买主机）
 
 按 [新用户验收清单](ACCEPTANCE.md) 核对：本人当前 Dot 可用，目标 ChatGPT 工作区确实能创建并使用私人自定义 MCP、选择自己的关联 Tunnel，且目标 Dot 支持 Events；Platform Tunnel 的 Read/Manage/Use 权限是另一项。权限与账号/工作区有关，不保证任意个人计划可用。只需检查可用性，不需购买主机、扫码或生成密钥。若账号缺少任一关键能力，先解决这一项。
 
 ## 1. 把海报发给 Dot，由 Dot 准备常驻宿主
+
+推荐先执行 `python3 setup_wizard.py --doctor`，交互式新安装用 `python3 setup_wizard.py`；直接程序化安装可继续以下步骤。见 [ONBOARDING.md](ONBOARDING.md)。
 
 使用本人已授权、常联网的 Linux 或 macOS 主机（Linux VPS 也行，勿购买未批准的主机）。检出本仓库并检查上游、安装器和 [许可](LICENSE)。依次执行：
 
@@ -36,6 +38,8 @@ python3 install_bundle.py \
   --enable-vault
 ```
 
+仅经本人确认才添加 `--enable-scheduler`，若需要会话续期提示再追加 `--enable-idle-warning`，首次启动前 check-only 使用完全相同选项。详见 [SCHEDULER_SETUP.md](SCHEDULER_SETUP.md)。
+
 生成独立的 `wechat-gpt-bridge` CLI、`bridge.json`、唯一 `main` 通道的 `tunnel.yaml`，以及 Linux user systemd 或 Mac LaunchAgent。状态和归档必须全新；任何旧目标拒绝覆盖。Linux 默认服务 `wechat-gpt-bridge.service`，Mac 默认 `com.wechat-gpt-bridge`，不使用上游服务名。配置中的 Vault 命令由安装器合成；不再需要用户编辑 YAML。其路径、权限和一通道已做合成测试，不会启动服务。`key_ready:false` 时先让本人安全配置密钥，不启动。
 
 在**第一次启动之前**，用完全相同的安装参数附加 `--check-only`：检查四个生成文件与期望内容一致、目录权限、空状态/归档和密钥文件权限。仅输出布尔值与期望工具数量，不读取密钥内容、不修改文件、不启动服务。若 `ready_for_start:false` 或退出码为 2，先解决失败项，不另建实例。仅用于新装尚未启动的宿主，不能证明在线、签名、会话或手机送达，也不能用于已经开始使用的归档。
@@ -44,9 +48,9 @@ python3 install_bundle.py \
 
 Dot 在本人授权后启动刚才生成的**新**服务（此时尚无绑定）以支持工具发现。Linux 默认目录用 `systemctl --user daemon-reload` 然后 `systemctl --user start wechat-gpt-bridge.service`；Mac 使用 `launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.wechat-gpt-bridge.plist"` 后检查是否启动，必要时 `launchctl kickstart "gui/$(id -u)/com.wechat-gpt-bridge"`（不使用 `-k`）。如选自定义服务目录，用安装器返回的路径及相应系统管理方式。启动后用上游 `scripts/check_runtime.py --command` 指向新安装的 `wechat-gpt-bridge` CLI，传入本人新实例的 `--key-file`、`--state-dir` 和 `--config` 路径（不是旧桥接路径）；检查 key_ready、tunnel_healthy、tunnel_ready 后再添加 MCP。切勿公开完整输出，其中可能包含私人运行状态。启动失败查 health/ready，不创建第二实例。本人另行选择是否开机自启；Mac 登录后才能常驻，Linux 用户服务在退出登录后的行为需要实测。
 
-在本人 ChatGPT 的 Plugins 中只添加一次私人 MCP（Connection: Tunnel），确认 11 个微信工具 + 13 个 Vault 工具和 `weixin.message`。只在本人私有授权边界内启用，禁止复制给别人使用自己的 Tunnel 或配置。[官方 Tunnel 指南](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels)。
+在本人 ChatGPT 的 Plugins 中只添加一次私人 MCP（Connection: Tunnel），确认 11 个微信工具 + 16 个 Vault 工具（可选追加5个定时工具）和 `weixin.message`。只在本人私有授权边界内启用，禁止复制给别人使用自己的 Tunnel 或配置。[官方 Tunnel 指南](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels)。
 
-**扫码前必须真正安装这个插件并在目标 Dot 里调用 `get_weixin_status`**，取得来自新实例的实际未绑定状态（`bound:false`），而非模拟文字或另一聊天窗口的结果。有 24 个工具及 Events 但 Dot 无法调用时，先排查安装、工作区、Tunnel 与权限；不要提前扫码。[官方连接和测试指南](https://developers.openai.com/plugins/deploy/connect-chatgpt)。
+**扫码前必须真正安装这个插件并在目标 Dot 里调用 `get_weixin_status`**，取得来自新实例的实际未绑定状态（`bound:false`），而非模拟文字或另一聊天窗口的结果。有 27/32 个工具及 Events 但 Dot 无法调用时，先排查安装、工作区、Tunnel 与权限；不要提前扫码。[官方连接和测试指南](https://developers.openai.com/plugins/deploy/connect-chatgpt)。
 
 随后由 Dot 停止刚创建的新服务，运行已生成的普通 CLI 的 `login-start`、用固定上游 `scripts/render_login_qr.py` 在本机显示新二维码，由本人微信扫码；`login-poll` 确认后清理临时二维码。保留接收暂停，确保与现有微信绑定没有第二消费者。详见 [上游固定登录指南](https://github.com/cd233ljx/wechat-dot-bridge/blob/3a7595d17dae95afadbda5cbc22573fff96727a9/docs/INSTALL.md)。
 

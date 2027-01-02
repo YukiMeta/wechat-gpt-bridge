@@ -4,7 +4,17 @@ on:
     paths:
       - 'vault_runtime.py'
       - 'vault_media.py'
+      - 'vault_summary.py'
       - 'test_vault_runtime.py'
+      - 'test_vault_purge.py'
+      - 'test_typing_recovery.py'
+      - 'typing_recovery.py'
+      - 'test_recovery_doctor.py'
+      - 'recovery_doctor.py'
+      - 'test_scheduler_runtime.py'
+      - 'scheduler_runtime.py'
+      - 'setup_wizard.py'
+      - 'test_setup_wizard.py'
       - 'install_bundle.py'
       - 'test_install_bundle.py'
       - 'test_bundle_stdio.py'
@@ -31,18 +41,20 @@ jobs:
           cd "$RUNNER_TEMP/upstream-runtime"
           "$RUNNER_TEMP/uv-tool/bin/uv" sync --locked --all-extras --python 3.12
           cd "$GITHUB_WORKSPACE"
-          PYTHONPATH="$RUNNER_TEMP/upstream-runtime" "$RUNNER_TEMP/upstream-runtime/.venv/bin/python" -B - <<'PY'
-          import unittest, test_vault_runtime
-          assert test_vault_runtime.HAS_UPSTREAM, 'Pinned runtime unavailable; must not skip testing'
-          result=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromModule(test_vault_runtime))
-          assert result.wasSuccessful() and result.testsRun >= 32 and not result.skipped
-          PY
-
-          MACOS_UPSTREAM_SOURCE="$RUNNER_TEMP/upstream-runtime" "$RUNNER_TEMP/upstream-runtime/.venv/bin/python" -B - <<'PY'
-          import unittest, test_install_bundle
-          assert test_install_bundle.SOURCE
-          result=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromModule(test_install_bundle))
-          assert result.wasSuccessful() and result.testsRun >= 11 and not result.skipped
-          PY
-
-          BUNDLE_STDIO_TEST=1 MACOS_UPSTREAM_SOURCE="$RUNNER_TEMP/upstream-runtime" "$RUNNER_TEMP/upstream-runtime/.venv/bin/python" -B -m unittest -v test_bundle_stdio.py
+          PYTHONPATH="$RUNNER_TEMP/upstream-runtime" MACOS_UPSTREAM_SOURCE="$RUNNER_TEMP/upstream-runtime" BUNDLE_STDIO_TEST=1 "$RUNNER_TEMP/upstream-runtime/.venv/bin/python" -B - <<'PYTEST'
+          import unittest, test_vault_runtime, test_install_bundle, test_scheduler_runtime, test_typing_recovery
+          assert test_vault_runtime.HAS_UPSTREAM and test_install_bundle.SOURCE and test_scheduler_runtime.HAS_UPSTREAM and test_typing_recovery.upstream_typing, 'Pinned runtime unavailable; must not skip testing'
+          modules = ['test_vault_runtime','test_vault_purge','test_install_bundle','test_bundle_stdio','test_scheduler_runtime','test_recovery_doctor','test_typing_recovery','test_setup_wizard','test_macos_setup','test_qr_preflight','test_router']
+          suite = unittest.defaultTestLoader.loadTestsFromNames(modules)
+          result=unittest.TextTestRunner(verbosity=2).run(suite)
+          assert result.wasSuccessful() and result.testsRun >= 114 and not result.skipped
+          PYTEST
+  macos-onboarding:
+    runs-on: macos-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Test wizard on a clean macOS runner
+        run: python3 -B -m unittest -v test_setup_wizard.py
