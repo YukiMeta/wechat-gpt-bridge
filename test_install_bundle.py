@@ -66,6 +66,7 @@ class BundleInstallTests(unittest.TestCase):
         self.assertIn("--enable-scheduler",profile)
         self.assertIn("--enable-idle-warning",profile)
         self.assertEqual(out["expected_tools"],29)
+        self.assertEqual(json.loads(Path(out["bridge_config"]).read_text())["notification_policy"],{"limit":12,"window_seconds":3600})
         self.assertTrue(prepare_bundle(**self.args,enable_scheduler=True,enable_idle_warning=True,check_only=True)["ready_for_start"])
         self.assertFalse(prepare_bundle(**self.args,check_only=True)["ready_for_start"])
 
