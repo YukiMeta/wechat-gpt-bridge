@@ -127,6 +127,11 @@ class VaultTests(unittest.TestCase):
         changed = self.call("vault_summary_plan", **args)["structuredContent"]
         self.assertEqual(changed["sources"], [{"vault_id": saved["vault_id"], "expected_revision": 3}])
         self.assertNotEqual(changed["suggested_note_id"], plan["suggested_note_id"])
+        # Match purge extension schema; no note text needed for suppression.
+        with reopened.db() as db:
+            db.execute("CREATE TABLE IF NOT EXISTS summary_suppressed_sources(owner_scope TEXT NOT NULL, vault_id TEXT NOT NULL, PRIMARY KEY(owner_scope,vault_id))")
+            db.execute("INSERT INTO summary_suppressed_sources VALUES (?,?)", (scope,saved["vault_id"]))
+        self.assertEqual(self.call("vault_summary_plan", **args)["structuredContent"]["sources"], next_plan["sources"])
 
     def test_no_archive_until_explicit_save(self):
         self.inbound()
